@@ -137,8 +137,24 @@ does not terminate it or a host. The uninstaller removes only its installed app
 files and shortcut. Connection settings, pending reply state, and independently
 installed Unified host/data remain. Switching from full to client-only requires
 removing the client app first, so an old embedded helper cannot silently survive
-that change. Signed update discovery/delivery and two-release rollback remain
-separate acceptance work; this unsigned candidate is not an automatic updater.
+that change. Signed update discovery/delivery remains separate acceptance work;
+this unsigned candidate is not an automatic updater.
+
+Private-preview recovery uses those same installation owners: quit Amplifier,
+remove **Amplifier for Windows**, then install the explicitly selected retained
+earlier preview. This removes the client binaries before restoring the prior
+payload, so newer files do not remain mixed with the old version. Connections
+and unsent replies stay in the current user's application data. The separately
+installed Unified host is not removed, restarted or downgraded. Do not remove
+the host when recovering only the client.
+
+The maintained native installer journey can select a distinct prior client run
+and exercise upgrade, explicit uninstall/reinstall rollback, and subsequent
+upgrade while checking exact installed bytes, native rendering, saved state,
+and owned-resource cleanup. It records the prior native build wrapped by the
+current installer owner; it does not invent a historical installer or automatic
+failed-update recovery. Hosted Windows results remain separate from Windows 11
+interactive installation and real sign-in acceptance.
 
 Unified's full composition runs the same supplied installer tooling with
 `--client <composition>/Amplifier --client-manifest <exact manifest>

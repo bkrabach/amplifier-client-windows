@@ -31,14 +31,22 @@ function Run-Setup([string]$exe, [string[]]$arguments) {
     if (-not $process.WaitForExit(180000)) { throw 'Installer outcome unknown after timeout; retained task files.' }
     if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)." }
 }
-function Assert-Files {
-    foreach ($file in $receipt.files) {
+function Assert-SavedState {
+    if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $markerHash) { throw 'Saved client state changed.' }
+    foreach ($name in $savedHashes.Keys) { if ((Get-FileHash -LiteralPath (Join-Path $state $name)).Hash -ne $savedHashes[$name]) { throw "Saved $name changed." } }
+}
+function Assert-Files($selected) {
+    foreach ($file in $selected.files) {
         $path = Join-Path $app $file.path
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $file.sha256) { throw "Installed bytes changed: $($file.path)" }
     }
     if (-not (Test-Path $shortcut)) { throw 'The current-user app shortcut was not installed.' }
-    if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $markerHash) { throw 'Saved client state changed.' }
-    foreach ($name in $savedHashes.Keys) { if ((Get-FileHash -LiteralPath (Join-Path $state $name)).Hash -ne $savedHashes[$name]) { throw "Saved $name changed." } }
+    Assert-SavedState
+}
+function Remove-Installed([string]$logName) {
+    Run-Setup (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\' + $logName + '"'))
+    if ((Test-Path (Join-Path $app 'Amplifier.exe')) -or (Test-Path $shortcut) -or (Test-Path $registration)) { throw 'Uninstall left an owned registration or app executable.' }
+    Assert-SavedState
 }
 try {
     if ($BaselineReceipt) {
@@ -56,33 +64,62 @@ try {
         $result.baseline = @{version=$prior.client.version;source=$prior.client.source;installedVersion=$priorVersion;historicalInstaller=$false;method='Retained native client wrapped by current installer owner'}
     }
     Run-Setup $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $app + '"'),('/LOG="' + $outputPath + '\install.log"'))
-    Assert-Files
+    Assert-Files $receipt
     $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'Amplifier.dll')).ProductVersion
     if (-not $installedVersion.StartsWith($receipt.client.version)) { throw 'Installed candidate version differs from its build.' }
     $result.installedVersion = $installedVersion
     $result.upgrade = [bool]$BaselineReceipt
     $result.install = $true
     Run-Setup $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\reinstall.log"'))
-    Assert-Files
+    Assert-Files $receipt
     $result.reinstall = $true
     Run-Setup (Join-Path $app 'Amplifier.exe') @('--self-test')
     Run-Setup (Join-Path $app 'Amplifier.exe') @('--installer-state-check',('"' + $state + '"'))
     $result.nativeSelfTest = $true
-    Run-Setup (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\uninstall.log"'))
-    if ((Test-Path (Join-Path $app 'Amplifier.exe')) -or (Test-Path $shortcut) -or (Test-Path $registration)) { throw 'Uninstall left an owned registration or app executable.' }
-    if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $markerHash) { throw 'Uninstall changed saved state.' }
-    foreach ($name in $savedHashes.Keys) { if ((Get-FileHash -LiteralPath (Join-Path $state $name)).Hash -ne $savedHashes[$name]) { throw 'Uninstall changed saved connections or drafts.' } }
+    if ($BaselineReceipt) {
+        # Explicit private-preview recovery uses the same registered uninstaller
+        # and original prior installer. It is not an in-place forced downgrade
+        # or a second activation/update owner.
+        Remove-Installed 'rollback-remove.log'
+        Run-Setup $priorSetup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $app + '"'),('/LOG="' + $outputPath + '\rollback-install.log"'))
+        Assert-Files $prior
+        $rollbackVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'Amplifier.dll')).ProductVersion
+        if (-not $rollbackVersion.StartsWith($prior.client.version)) { throw 'Rollback did not restore the selected previous version.' }
+        $priorPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($file in $prior.files) { [void]$priorPaths.Add($file.path) }
+        $candidateOnly = @($receipt.files | Where-Object { -not $priorPaths.Contains($_.path) })
+        foreach ($file in $candidateOnly) {
+            if (Test-Path -LiteralPath (Join-Path $app $file.path)) { throw "Rollback retained a candidate-only payload: $($file.path)" }
+        }
+        Run-Setup (Join-Path $app 'Amplifier.exe') @('--self-test')
+        Assert-Files $prior
+        $result.rollback = @{ok=$true;version=$prior.client.version;source=$prior.client.source;installedVersion=$rollbackVersion;artifactSha256=$prior.sha256;method='Explicit uninstall followed by retained prior installer';candidateOnlyFilesRemoved=$candidateOnly.Count;statePreserved=$true;nativeSelfTest=$true;automatic=$false;hostChanged=$false}
+        # A later explicit upgrade still uses the ordinary installer and can
+        # read the same retained connection/draft state after recovery.
+        Run-Setup $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $app + '"'),('/LOG="' + $outputPath + '\upgrade-after-rollback.log"'))
+        Assert-Files $receipt
+        Run-Setup (Join-Path $app 'Amplifier.exe') @('--installer-state-check',('"' + $state + '"'))
+        $result.upgradeAfterRollback = $true
+    }
+    Remove-Installed 'uninstall.log'
     $result.uninstall = $true
     $result.statePreserved = $true
     $result.ok = $true
     $result.savedConnectionAndDraft = $true
-    $result.limits = @('Unsigned hosted candidate; no public update channel or historical installer claim.', 'Native host setup, certificate prompt and browser pairing are separate qualification.')
+    $result.limits = @('Unsigned hosted candidate; no public update channel or historical installer claim.', 'Rollback is explicit client uninstall/reinstall, not automatic failed-update recovery or host rollback.', 'Native host setup, certificate prompt and browser pairing are separate qualification.')
 } finally {
-    $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputPath 'installer-checks.json')
-    if ($result.ok) {
-        Remove-Item -LiteralPath $root -Recurse -Force
-        Remove-Item -LiteralPath $sentinel -Force
-        foreach ($name in $saved.Keys) { Remove-Item -LiteralPath (Join-Path $state $name) -Force }
-        if (-not (Get-ChildItem -LiteralPath $state -Force)) { Remove-Item -LiteralPath $state }
+    $result.cleanup = @{attempted=$false;complete=$false;retainedForUnknownOrFailedOutcome=(-not $result.ok)}
+    try {
+        if ($result.ok) {
+            $result.cleanup.attempted = $true
+            Remove-Item -LiteralPath $root -Recurse -Force
+            Remove-Item -LiteralPath $sentinel -Force
+            foreach ($name in $saved.Keys) { Remove-Item -LiteralPath (Join-Path $state $name) -Force }
+            if (-not (Get-ChildItem -LiteralPath $state -Force)) { Remove-Item -LiteralPath $state }
+            $result.cleanup.complete = (-not (Test-Path $root)) -and (-not (Test-Path $state)) -and (-not (Test-Path $shortcut)) -and (-not (Test-Path $registration))
+            if (-not $result.cleanup.complete) { throw 'Owned installer test resources remain after cleanup.' }
+        }
+    } finally {
+        $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputPath 'installer-checks.json')
     }
 }

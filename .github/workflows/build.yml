@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline_client_run_id:
-        description: Successful exact native client run to wrap as the prior-version upgrade fixture
+        description: Successful exact native client run for upgrade and explicit rollback qualification
         type: string
         required: false
 permissions:
@@ -70,7 +70,7 @@ jobs:
           path: .artifacts/retained-baseline
           run-id: ${{ inputs.baseline_client_run_id }}
           github-token: ${{ github.token }}
-      - name: Qualify distinct-version client upgrade with retained connections and drafts
+      - name: Qualify client upgrade and explicit rollback with retained connections and drafts
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_client_run_id != ''
         shell: pwsh
         env:
