@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$InstallerReceipt,
-      [Parameter(Mandatory=$true)][string]$Output)
+      [Parameter(Mandatory=$true)][string]$Output,
+      [string]$BaselineReceipt)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use the disposable hosted Windows acceptance runner.' }
 $receiptPath = (Resolve-Path -LiteralPath $InstallerReceipt).Path
@@ -18,6 +19,12 @@ New-Item -ItemType Directory -Path $state,$root | Out-Null
 $sentinel = Join-Path $state 'installer-preservation-fixture.txt'
 Set-Content -LiteralPath $sentinel -Value 'preserve synthetic connections and unsent work'
 $markerHash = (Get-FileHash -LiteralPath $sentinel).Hash
+$saved = @{
+    'preferences.json' = (@{version=1; clientId=('1' * 32); services=@(@{id=('2' * 32); address='https://localhost:18443'; name='Synthetic retained connection'; hostIdentity='fixture-host'; paused=$true})} | ConvertTo-Json -Depth 8)
+    'outbox.json' = (ConvertTo-Json -InputObject @(@{id=('3' * 32);registrationId=('2' * 32);endpoint='https://localhost:18443';hostIdentity='fixture-host';sessionId='fixture-chat';text='Synthetic saved draft';status='saved'}) -Depth 8)
+}
+$savedHashes = @{}
+foreach ($name in $saved.Keys) { Set-Content -LiteralPath (Join-Path $state $name) -Value $saved[$name]; $savedHashes[$name]=(Get-FileHash -LiteralPath (Join-Path $state $name)).Hash }
 $result = @{ok=$false; kind=$receipt.kind; source=$receipt.client.source; artifactSha256=$receipt.sha256; signed=$false}
 function Run-Setup([string]$exe, [string[]]$arguments) {
     $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
@@ -31,28 +38,51 @@ function Assert-Files {
     }
     if (-not (Test-Path $shortcut)) { throw 'The current-user app shortcut was not installed.' }
     if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $markerHash) { throw 'Saved client state changed.' }
+    foreach ($name in $savedHashes.Keys) { if ((Get-FileHash -LiteralPath (Join-Path $state $name)).Hash -ne $savedHashes[$name]) { throw "Saved $name changed." } }
 }
 try {
+    if ($BaselineReceipt) {
+        $priorPath = (Resolve-Path -LiteralPath $BaselineReceipt).Path
+        $prior = Get-Content -LiteralPath $priorPath -Raw | ConvertFrom-Json
+        $priorSetup = Join-Path (Split-Path $priorPath) $prior.artifact
+        if ($prior.client.version -eq $receipt.client.version -or $prior.client.source -eq $receipt.client.source) { throw 'Upgrade qualification requires distinct client versions and exact sources.' }
+        if ((Get-FileHash -LiteralPath $priorSetup -Algorithm SHA256).Hash.ToLowerInvariant() -ne $prior.sha256) { throw 'Baseline installer bytes changed.' }
+        Run-Setup $priorSetup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $app + '"'),('/LOG="' + $outputPath + '\baseline.log"'))
+        foreach ($file in $prior.files) {
+            if ((Get-FileHash -LiteralPath (Join-Path $app $file.path) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $file.sha256) { throw 'Baseline installation differs from the retained client.' }
+        }
+        $priorVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'Amplifier.dll')).ProductVersion
+        if (-not $priorVersion.StartsWith($prior.client.version)) { throw 'The installed baseline version is wrong.' }
+        $result.baseline = @{version=$prior.client.version;source=$prior.client.source;installedVersion=$priorVersion;historicalInstaller=$false;method='Retained native client wrapped by current installer owner'}
+    }
     Run-Setup $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $app + '"'),('/LOG="' + $outputPath + '\install.log"'))
     Assert-Files
+    $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'Amplifier.dll')).ProductVersion
+    if (-not $installedVersion.StartsWith($receipt.client.version)) { throw 'Installed candidate version differs from its build.' }
+    $result.installedVersion = $installedVersion
+    $result.upgrade = [bool]$BaselineReceipt
     $result.install = $true
     Run-Setup $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\reinstall.log"'))
     Assert-Files
     $result.reinstall = $true
     Run-Setup (Join-Path $app 'Amplifier.exe') @('--self-test')
+    Run-Setup (Join-Path $app 'Amplifier.exe') @('--installer-state-check',('"' + $state + '"'))
     $result.nativeSelfTest = $true
     Run-Setup (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\uninstall.log"'))
     if ((Test-Path (Join-Path $app 'Amplifier.exe')) -or (Test-Path $shortcut) -or (Test-Path $registration)) { throw 'Uninstall left an owned registration or app executable.' }
     if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $markerHash) { throw 'Uninstall changed saved state.' }
+    foreach ($name in $savedHashes.Keys) { if ((Get-FileHash -LiteralPath (Join-Path $state $name)).Hash -ne $savedHashes[$name]) { throw 'Uninstall changed saved connections or drafts.' } }
     $result.uninstall = $true
     $result.statePreserved = $true
     $result.ok = $true
-    $result.limits = @('Unsigned hosted candidate. Reinstall, not a two-release upgrade.', 'Native host setup, certificate prompt and browser pairing are separate qualification.')
+    $result.savedConnectionAndDraft = $true
+    $result.limits = @('Unsigned hosted candidate; no public update channel or historical installer claim.', 'Native host setup, certificate prompt and browser pairing are separate qualification.')
 } finally {
     $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputPath 'installer-checks.json')
     if ($result.ok) {
         Remove-Item -LiteralPath $root -Recurse -Force
         Remove-Item -LiteralPath $sentinel -Force
+        foreach ($name in $saved.Keys) { Remove-Item -LiteralPath (Join-Path $state $name) -Force }
         if (-not (Get-ChildItem -LiteralPath $state -Force)) { Remove-Item -LiteralPath $state }
     }
 }

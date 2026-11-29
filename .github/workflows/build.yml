@@ -4,8 +4,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      baseline_client_run_id:
+        description: Successful exact native client run to wrap as the prior-version upgrade fixture
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-client-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -57,6 +63,28 @@ jobs:
       - name: Qualify installed client and preserved state
         shell: pwsh
         run: ./scripts/test-installer.ps1 -InstallerReceipt .artifacts/client-only-installer/installer.json -Output .artifacts/installer-checks
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_client_run_id != ''
+        with:
+          name: unsigned-windows-preview-x64
+          path: .artifacts/retained-baseline
+          run-id: ${{ inputs.baseline_client_run_id }}
+          github-token: ${{ github.token }}
+      - name: Qualify distinct-version client upgrade with retained connections and drafts
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_client_run_id != ''
+        shell: pwsh
+        env:
+          BASELINE_RUN_ID: ${{ inputs.baseline_client_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:BASELINE_RUN_ID -notmatch '^\d+$') { throw 'Select a numeric successful native build run.' }
+          $observed = gh run view $env:BASELINE_RUN_ID --repo $env:GITHUB_REPOSITORY --json headSha,conclusion | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $observed.conclusion -ne 'success') { throw 'The selected baseline build did not pass.' }
+          python -B scripts/prepare-installer-baseline.py --artifact .artifacts/retained-baseline --source $observed.headSha --output .artifacts/baseline-tree/Amplifier
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline source/archive selection failed.' }
+          python -B scripts/package-installer.py --client .artifacts/baseline-tree/Amplifier --client-manifest .artifacts/retained-baseline/client-win-x64.json --output .artifacts/baseline-installer
+          if ($LASTEXITCODE -ne 0) { throw 'Retained client could not be wrapped by the current installer owner.' }
+          ./scripts/test-installer.ps1 -InstallerReceipt .artifacts/client-only-installer/installer.json -BaselineReceipt .artifacts/baseline-installer/installer.json -Output .artifacts/upgrade-checks
       - name: Retain exact outer-installer tooling for full composition
         shell: pwsh
         run: |
@@ -74,5 +102,8 @@ jobs:
             .artifacts/client-only-installer
             .artifacts/installer-checks
             .artifacts/installer-template
+            .artifacts/baseline-tree/baseline.json
+            .artifacts/baseline-installer/installer.json
+            .artifacts/upgrade-checks
           retention-days: 7
           if-no-files-found: error

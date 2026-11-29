@@ -14,6 +14,23 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.Length == 2 && e.Args[0] == "--installer-state-check")
+        {
+            try
+            {
+                if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") throw new InvalidOperationException("Use the isolated installer acceptance runner.");
+                var saved = AtomicFile.Read(Path.Combine(e.Args[1], "preferences.json"), () => new Preferences());
+                var replies = new Outbox(Path.Combine(e.Args[1], "outbox.json")).Entries;
+                if (saved.Version != 1 || saved.Services.Count != 1 || !saved.Services[0].Paused
+                    || saved.Services[0].Name != "Synthetic retained connection" || replies.Count != 1
+                    || replies[0].RegistrationId != saved.Services[0].Id || replies[0].Status != "saved"
+                    || replies[0].Text != "Synthetic saved draft")
+                    throw new InvalidDataException("Saved connection or draft did not survive installation.");
+                Shutdown(0);
+            }
+            catch { Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--self-test", StringComparer.Ordinal))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");

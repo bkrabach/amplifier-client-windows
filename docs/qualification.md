@@ -114,3 +114,15 @@ OS certificate consent, browser pairing, a two-release upgrade, or real Windows
 11 OOTB acceptance. Artifact receipts continue to say `signed: false` and
 `public_acceptance: false`; public release still requires protected signing and
 the remaining acceptance gates.
+
+For a distinct-version native upgrade, manually dispatch the build with
+`baseline_client_run_id` naming the successful retained preview.4 native build.
+The workflow verifies its actual run head and client manifest, safely extracts
+the original client ZIP, and wraps those exact bytes with today's installer.
+It does not claim that a historical installer existed. Install preview.4 first,
+then preview.5; verify the installed assembly version and every candidate file,
+read saved synthetic connection/draft records through the installed app's own
+state parser, and preserve those bytes through reinstall and removal. Evidence
+is `upgrade-checks/installer-checks.json`. Ordinary client-only checks still run
+without a nominated baseline. Public signed updates are not established by this
+private upgrade fixture.
