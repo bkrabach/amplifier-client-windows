@@ -73,3 +73,28 @@ for recovery. Appearance, geometry, hover/visibility, grouping and sound remain
 local; host pins are the shared opt-in for agent-created chats.
 
 Candidate shared wire owner: [presentation contract](https://github.com/microsoft/amplifier-unified/blob/e7bc197dd/docs/clients/presentation.md) at `e7bc197dd`, based on accepted `46f0fe683b6bf87914fcda170e0ef3f6bd26f67f`. Candidate qualification is separate from service release/adoption.
+
+### Full-package local setup
+
+The full Windows x64 distribution places Unified’s exact sealed `host.zip`,
+`delivery.json`, `host.manifest.json`, native `Setup.exe` and `setup.json` under
+`support/host`. Unified’s desktop composer verifies both producer receipts and
+copies the original artifacts before final desktop signing. A client-only
+distribution omits that directory. ARM64 client publishing remains available,
+but full host setup waits for its native setup producer and qualification.
+
+`LocalHostPackage` validates the release identity, fixed paths, file sizes and
+SHA-256 digests before setup execution. The user explicitly chooses local setup.
+Unified’s existing Windows owner handles installation, Task Scheduler, TLS/trust,
+updates and rollback. The companion never installs Python or registers a service.
+It observes `%LOCALAPPDATA%/Amplifier/bin/amplifier-unified.exe` through
+`--consumer-setup-observe`, reusing an existing newer host. Explicit continuation
+can call `--consumer-setup-service`; a cancelled UI wait never cancels or retries
+an installer whose outcome is unknown.
+
+Authenticated host readiness and ordinary Windows TLS validation must both pass
+before this client starts its existing restricted browser comparison-code pairing.
+The observed CA fingerprint is an additional TLS check, never a substitute for
+system trust. If trust needs consent, the original native host launcher presents
+the Windows question. No host credential or browser cookie is copied into the
+companion. Existing remote connections and saved reply intents are unchanged.

@@ -273,6 +273,7 @@ try {
         var path=Path.Combine(temp,"broken.json");File.WriteAllText(path,"broken");await Reject(()=>Task.FromResult(AtomicFile.Read(path,()=>new Preferences())));Assert(File.ReadAllText(path)=="broken");
     });
 } finally { Directory.Delete(temp,true); }
+passed += await LocalHostChecks.RunAsync();
 Console.WriteLine($"{passed} focused checks passed.");
 sealed class TestFailure(string message):Exception(message);
 sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> handle):HttpMessageHandler

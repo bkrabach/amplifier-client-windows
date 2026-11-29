@@ -78,7 +78,30 @@ internal sealed class SettingsWindow : Window
 
         var connection = new StackPanel { Margin = new Thickness(22) };
         connection.Children.Add(new TextBlock { Text = "Your Amplifier services", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });connection.Children.Add(serviceList);
-        connection.Children.Add(new TextBlock { Text = "Add a service", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
+        if (!owner.Preview && (owner.LocalSetup.Package != null || owner.LocalSetup.PackageError != null))
+        {
+            var local = new Button { Content = "Set up on this PC", HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 8, 0, 8) };
+            AutomationProperties.SetName(local, "Set up Amplifier on this PC");
+            connection.Children.Add(local);
+            connection.Children.Add(new TextBlock { Text = "Includes everything needed to run Amplifier here. You can also connect to another computer below.", TextWrapping = TextWrapping.Wrap });
+            local.Click += async (_, _) => {
+                pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;
+                local.IsEnabled = false;connect.IsEnabled = false;
+                try {
+                    var endpoint = await owner.LocalSetup.PrepareAsync(new Progress<string>(text => { if (!closed) pairingStatus.Text = text; }), active.Token);
+                    if (closed || pairing != active) return;
+                    address.Text = endpoint.ToString();name.Text = "This PC";
+                    if (owner.Preferences.Services.Any(x => new Endpoint(x.Address) == endpoint))
+                        pairingStatus.Text = "Amplifier on this PC is ready and already connected.";
+                    else await PairAsync();
+                }
+                catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "You can continue setup here later. Any open installation window is still running."; }
+                catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }
+                finally { if (pairing == active) pairing = null;active.Dispose();local.IsEnabled = true;connect.IsEnabled = !owner.Preview;local.Content = "Continue on this PC"; }
+            };
+        }
+        connection.Children.Add(new TextBlock { Text = "Connect to an existing service", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
         connection.Children.Add(new Label { Content = "Service address", Target = address });connection.Children.Add(address);
         AutomationProperties.SetName(address, "Amplifier service address");
         connection.Children.Add(new Label { Content = "Name (optional)", Target = name });connection.Children.Add(name);
@@ -91,7 +114,7 @@ internal sealed class SettingsWindow : Window
         connect.Click += async (_, _) => await PairAsync();
         tabs.Items.Add(new TabItem { Header = "Connections", Content = new ScrollViewer { Content = connection } });
 
-        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier for Windows · development preview\n\nThis native client observes and replies to host-owned chats. It does not install a server or grant browser/desktop control.\n\nWindows notification activation, signed installation, update delivery, accessibility and real-device acceptance are release gates still under development." };
+        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier for Windows · development preview\n\nThis native client observes and replies to host-owned chats. The full download can set up this PC when you choose it. The client-only download connects to existing hosts. Neither grants browser or desktop control.\n\nWindows notification activation, signed installation, update delivery, accessibility and real-device acceptance are release gates still under development." };
         tabs.Items.Add(new TabItem { Header = "About", Content = about });
         owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;foreach (var art in previews) art.Dispose(); };
         LoadPreviews();UpdateServices();if (owner.Preferences.Services.Count == 0) tabs.SelectedIndex = 2;

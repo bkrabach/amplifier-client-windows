@@ -34,6 +34,7 @@ jobs:
       - run: python scripts/prepare-artwork.py
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
       - run: dotnet publish src/Amplifier.Windows/Amplifier.Windows.csproj -c Release -r win-x64 --self-contained true -o .artifacts/preview-win-x64
+      - run: python scripts/write-build-manifest.py --client .artifacts/preview-win-x64 --target windows-x86_64 --output .artifacts/client-win-x64.json
       - name: Native rendering and user-protected credential checks
         shell: pwsh
         run: |
@@ -52,5 +53,6 @@ jobs:
           path: |
             .artifacts/amplifier-windows-preview-x64.zip
             .artifacts/native-checks.json
+            .artifacts/client-win-x64.json
           retention-days: 7
           if-no-files-found: error

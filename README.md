@@ -26,8 +26,10 @@ organization teams are not configured in this personal repository**.
 - [Development](CONTRIBUTING.md) and [build/qualification](docs/qualification.md)
 - [Repository audit and transfer checklist](docs/repository-audit.md)
 
-No server installation, service restart, browser-profile access, or native task
-executor is part of this client. Keep real connection credentials, host addresses,
+The client-only download connects to existing hosts. The full package offers an
+explicit local setup choice using Unified’s canonical native installer; ordinary
+client launch never installs or restarts a host. Browser-profile access and a
+native task executor are not part of this client. Keep real connection credentials, host addresses,
 private screenshots, and machine-specific evidence out of this public repository.
 
 ## Contributing

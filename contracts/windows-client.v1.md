@@ -26,8 +26,12 @@ Source implementation, physical acceptance and published delivery are distinct.
   reconnect, wake or a repeated activation. An unavailable service cannot receive
   another service's command. Forget does not silently discard uncertain messages.
 - **WP6: Independent delivery.** Stable application identity, signed installer and
-  verified update preserve settings and saved intent. No server installation or
-  restart is a side effect. Unsigned development packages are labeled honestly.
+  verified update preserve settings and saved intent. Client-only installation remains
+  available. The full package offers an explicit local setup choice that reuses the
+  canonical Unified host installer; ordinary client launch never installs or restarts
+  a host. Reopening setup reuses a verified existing host, including a newer release,
+  and authenticates readiness before restricted browser pairing. Unsigned development
+  packages are labeled honestly.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.

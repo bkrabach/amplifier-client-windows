@@ -29,6 +29,7 @@ internal sealed class ServiceRuntime(Registration registration, HostTransport tr
 internal sealed class ClientController : IDisposable
 {
     public bool Preview { get; }
+    public LocalHostSetup LocalSetup { get; }
     public Preferences Preferences { get; }
     public Outbox Outbox { get; }
     private readonly string preferencePath;
@@ -48,9 +49,10 @@ internal sealed class ClientController : IDisposable
     public int Working => Services.Where(x => x.Observation != null).Sum(x => x.Observation!.Sessions.Count(s => (s.Execution || s.Preparing) && (s.AgentCreated != true || s.Pinned)));
     public bool Connected => Services.Any(x => x.Observation != null);
     public bool Connecting => Services.Any(x => x.Status == "Connecting…");
-    public ClientController(string directory, bool preview = false)
+    public ClientController(string directory, bool preview = false, LocalHostSetup? localSetup = null)
     {
         Preview = preview;
+        LocalSetup = localSetup ?? new LocalHostSetup();
         preferencePath = Path.Combine(directory, "preferences.json");
         dismissals = new SharedDismissals(Path.Combine(directory, "dismissals.json"));
         _ = dismissals.Entries; // Preserve/report a corrupt journal; never reset silently.

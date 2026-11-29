@@ -39,11 +39,12 @@ internal static class NativeChecks
             if (alpha < 100 || (!changed && SystemParameters.ClientAreaAnimation)) throw new InvalidDataException("Avatar rendering failed: " + shape + " " + finish);
             checks.Add(new { shape, finish, rendered = true, changed, visiblePixels = alpha });
         }
+        LocalHostUiChecks.Run(directory);
         var secret = System.Text.Encoding.UTF8.GetBytes("synthetic-credential-check");
         var protectedBytes = Native.Protect(secret, false);
         var restored = Native.Protect(protectedBytes, true);
         if (!secret.SequenceEqual(restored) || secret.SequenceEqual(protectedBytes)) throw new InvalidDataException("Windows credential protection failed.");
         CryptographicOperations.ZeroMemory(secret);CryptographicOperations.ZeroMemory(restored);
-        File.WriteAllText(Path.Combine(directory, "result.json"), JsonSerializer.Serialize(new { passed = true, runtime = Environment.Version.ToString(), reducedMotion = !SystemParameters.ClientAreaAnimation, credentialRoundTrip = true, avatars = checks }, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(directory, "result.json"), JsonSerializer.Serialize(new { passed = true, runtime = Environment.Version.ToString(), reducedMotion = !SystemParameters.ClientAreaAnimation, credentialRoundTrip = true, localSetupPresentation = true, avatars = checks }, new JsonSerializerOptions { WriteIndented = true }));
     }
 }

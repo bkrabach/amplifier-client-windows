@@ -82,3 +82,18 @@ The generic-only transport passed bidirectional dismissal, host restart and new-
 checks against an isolated real service using separate Mac and Windows credentials.
 Existing credentials remain valid on Unified 0.103.0; unsupported hosts require an
 update. These are transport checks, not signed installer qualification.
+
+## Complete-host setup candidate
+
+Portable checks cover client-only versus full metadata, changed archive/setup/
+manifest bytes, mismatched release and architecture, authenticated readiness,
+wrong-root refusal, HTTPS-only localhost and reuse of a newer host. Native
+`--self-test` also checks the accessible local setup action exists only in the
+full package while remote pairing remains available. Those checks do not execute
+the installer or establish Windows 11 consumer acceptance.
+
+`write-build-manifest.py` binds a clean exact client source and actual PE target
+to `.artifacts/client-win-x64.json` (or ARM64). Unified’s canonical desktop composer
+combines it with the separately qualified host and native setup. Signed full
+distribution, real setup/upgrade/rollback, certificate consent, browser pairing
+and a clean Windows 11 account remain required before public consumer release.

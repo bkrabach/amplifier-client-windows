@@ -40,3 +40,17 @@ not acknowledge unread content, answer questions, approve work or stop execution
 Display preferences (avatar, size, grouping, visibility and placement) remain local.
 Independent services remain independent authorities; this is not account federation.
 Implementation, qualification and deployed cutover are tracked separately.
+
+## Optional complete local installation (November 28, 2026)
+
+The user-authorized full package includes the canonical standalone Unified host
+installer and its unchanged complete host archive. First launch offers “Set up
+on this PC” beside connection to an existing host. Choosing local setup handles
+private runtime installation and HTTPS through Unified’s existing Windows owner,
+then uses ordinary restricted browser pairing. No Python or package index is
+required for this consumer path. The client-only package stays available.
+
+Client launch and client updates never implicitly restart, reinstall or downgrade
+an existing host. Its own updater remains responsible for host generations,
+rollback and preserved work. An existing newer host can be reused after verified
+local readiness and normal Windows TLS trust; installer exit alone is not success.
