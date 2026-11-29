@@ -44,7 +44,22 @@ function Assert-Files($selected) {
     Assert-SavedState
 }
 function Remove-Installed([string]$logName) {
-    Run-Setup (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\' + $logName + '"'))
+    # Inno can select unins001 after a prior uninstaller is still removing its
+    # own executable. Use the current registration, as Windows Settings does.
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $registry.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\{AE6C818B-CE43-4F1D-ABBE-0D6A1EE4F811}_is1')
+        if ($null -eq $key) { throw 'The owned client uninstall registration is missing.' }
+        try { $command = $key.GetValue('UninstallString'); $location = $key.GetValue('InstallLocation') } finally { $key.Dispose() }
+    } finally { $registry.Dispose() }
+    if ($command -notmatch '^"([^"]+)"$') { throw 'The uninstall registration is not a single quoted executable.' }
+    $uninstaller = [IO.Path]::GetFullPath($Matches[1])
+    if (([IO.Path]::GetFullPath($location).TrimEnd('\') -ne $app) -or
+        ([IO.Path]::GetDirectoryName($uninstaller) -ne $app) -or
+        ([IO.Path]::GetFileName($uninstaller) -notmatch '^unins[0-9]{3}\.exe$') -or
+        (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf))) { throw 'The uninstall registration does not belong to the isolated client install.' }
+    $result.registeredUninstallers = @($result.registeredUninstallers) + [IO.Path]::GetFileName($uninstaller)
+    Run-Setup $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="' + $outputPath + '\' + $logName + '"'))
     if ((Test-Path (Join-Path $app 'Amplifier.exe')) -or (Test-Path $shortcut) -or (Test-Path $registration)) { throw 'Uninstall left an owned registration or app executable.' }
     Assert-SavedState
 }
