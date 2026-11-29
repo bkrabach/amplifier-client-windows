@@ -1,0 +1,119 @@
+{
+  "citations": [
+    {
+      "git_blob": "96c24ba65c02756211f45b52db8fa22e1bfe6685",
+      "path": "README.md",
+      "ref": "f1661838eadefddd647d628d20317180e5ea488d",
+      "sha256": "728acdd0b8e72583b11e9a2f7b74ead0b83dc0abf22c4a14dd8501e797d146ed",
+      "url": "https://github.com/bkrabach/amplifier-client-windows/blob/f1661838eadefddd647d628d20317180e5ea488d/README.md"
+    },
+    {
+      "git_blob": "63b2daa2fc0113fcd55a478c2ad6cdffe28ba4bb",
+      "path": "docs/VISION.md",
+      "ref": "f1661838eadefddd647d628d20317180e5ea488d",
+      "sha256": "cfaa527d88ca39bbcddfc23daa7e30241e985894487a25221c911fa2940a703b",
+      "url": "https://github.com/bkrabach/amplifier-client-windows/blob/f1661838eadefddd647d628d20317180e5ea488d/docs/VISION.md"
+    },
+    {
+      "git_blob": "7c4deca4cbb10b3a889251fc76c77ccd157e57b8",
+      "path": "docs/architecture.md",
+      "ref": "f1661838eadefddd647d628d20317180e5ea488d",
+      "sha256": "dbbaa751ad7f5c4151cff18968f0aca1cb95ebba15cdf6990ee042bf0cc4e569",
+      "url": "https://github.com/bkrabach/amplifier-client-windows/blob/f1661838eadefddd647d628d20317180e5ea488d/docs/architecture.md"
+    },
+    {
+      "git_blob": "0c18cc1054ce05fc49423f1804e973d04aac5843",
+      "path": "contracts/windows-client.v1.md",
+      "ref": "f1661838eadefddd647d628d20317180e5ea488d",
+      "sha256": "f413768bde0a7d2456a7bbab333781b7302cca3b382658b8ca53211c6aae9630",
+      "url": "https://github.com/bkrabach/amplifier-client-windows/blob/f1661838eadefddd647d628d20317180e5ea488d/contracts/windows-client.v1.md"
+    }
+  ],
+  "display_name": "Amplifier for Windows",
+  "edges": [
+    {
+      "from": "self",
+      "relation": "contains",
+      "to": "core"
+    },
+    {
+      "from": "self",
+      "relation": "contains",
+      "to": "shell"
+    },
+    {
+      "from": "shell",
+      "optional": true,
+      "relation": "contains",
+      "to": "tempo"
+    },
+    {
+      "from": "self",
+      "relation": "uses",
+      "to": "host"
+    },
+    {
+      "from": "self",
+      "optional": true,
+      "relation": "contains",
+      "to": "setup"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "self",
+      "kind": "self",
+      "label": "Amplifier for Windows",
+      "repository": "bkrabach/amplifier-client-windows"
+    },
+    {
+      "id": "core",
+      "kind": "internal",
+      "label": "ClientCore: pairing & reply intent"
+    },
+    {
+      "id": "shell",
+      "kind": "internal",
+      "label": "WPF shell & Windows integration"
+    },
+    {
+      "id": "tempo",
+      "kind": "internal",
+      "label": "Optional Tempo & notifications"
+    },
+    {
+      "id": "setup",
+      "kind": "internal",
+      "label": "Optional local setup (draft)"
+    },
+    {
+      "id": "host",
+      "kind": "external",
+      "label": "Amplifier Unified host",
+      "repository": "microsoft/amplifier-unified"
+    }
+  ],
+  "notes": [
+    "Independent repository under bkrabach, not a Microsoft component. The intended Microsoft repository transfer has not occurred.",
+    "The client follows the Mac desktop experience, with Windows-owned presentation, credentials and lifecycle. Shared attention, conversation state and restricted pairing remain host-owned; the existing web/PWA client is the full workspace.",
+    "Client-only installation remains independent. The draft full x64 package carries Unified’s unchanged host ZIP and canonical Setup.exe; explicit local setup reuses that owner for Task Scheduler, HTTPS, updates and rollback. Ordinary client launch does not install or restart a host.",
+    "ARM64 client builds do not establish a complete ARM64 host setup wrapper. Source/build checks are not Windows interaction, browser-trust or signed end-user release acceptance."
+  ],
+  "purpose": "An independent Windows tray and optional Tempo companion for host-owned chats and attention.",
+  "ref": "f1661838eadefddd647d628d20317180e5ea488d",
+  "repository": "bkrabach/amplifier-client-windows",
+  "roles": [
+    "Experience"
+  ],
+  "scope": "independent native client development preview",
+  "start_cta": {
+    "basis": "Existing public README describes preview scope; no signed installer availability is claimed.",
+    "label": "Explore the development preview",
+    "url": "https://github.com/bkrabach/amplifier-client-windows#design-and-delivery"
+  },
+  "summary": "A native Windows client for Unified services; optional full packaging reuses Unified’s canonical native host installer.",
+  "supports_roles": [
+    "Conversation"
+  ],
+  "visibility": "public"
+}

@@ -32,6 +32,25 @@ client launch never installs or restarts a host. Browser-profile access and a
 native task executor are not part of this client. Keep real connection credentials, host addresses,
 private screenshots, and machine-specific evidence out of this public repository.
 
+<!-- ecosystem-map:start -->
+## Where this fits
+
+A native Windows client for Unified services; optional full packaging reuses Unified’s canonical native host installer.
+
+Roles: Experience. Supports: Conversation.
+
+![Windows client roles and optional Unified host setup](docs/ecosystem-map.svg)
+
+[Open the map](docs/ecosystem-map.svg) · [Product overview](https://microsoft.github.io/amplifier-constellation/projects/amplifier-client-windows/) · [Map guide](https://github.com/microsoft/amplifier-constellation/blob/main/docs/ecosystem-maps.md)
+
+<details>
+<summary>The five shared building blocks</summary>
+
+[![Experience, Conversation, Agent Instance, Connection and Tool](https://raw.githubusercontent.com/microsoft/amplifier-constellation/main/site/assets/art/building-blocks.png)](https://microsoft.github.io/amplifier-constellation/)
+
+</details>
+<!-- ecosystem-map:end -->
+
 ## Contributing
 
 > [!NOTE]
