@@ -143,12 +143,12 @@ def build(client, manifest, output, *, composition=None, compiler=None):
         raise ValueError('The input tree changed while the installer was being compiled.')
     artifact = output / (name + '.exe')
     regular(artifact)
-    # ISCC prints its version/help to stderr and deliberately returns 1 for /?.
-    compiler_help = subprocess.run([str(compiler), '/?'], capture_output=True, text=True,
-                                   errors='replace', check=False)
-    if compiler_help.returncode not in (0, 1):
-        raise ValueError('Could not observe the native compiler identity.')
-    compiler_identity = (compiler_help.stdout + compiler_help.stderr).strip().splitlines()[:4]
+    # ISCC /? returns 1 and is usage text; read the executable's real version.
+    compiler_identity = subprocess.check_output(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+         '(Get-Item -LiteralPath $env:AMPLIFIER_INSTALLER_COMPILER).VersionInfo.FileVersion'],
+        text=True, errors='replace',
+        env={**os.environ, 'AMPLIFIER_INSTALLER_COMPILER': str(compiler)}).strip()
     if not compiler_identity:
         raise ValueError('The native compiler returned no identity.')
     result = {'schema_version': 1, 'product': 'amplifier-client-windows-installer',
