@@ -112,9 +112,13 @@ def build(client, manifest, output, *, composition=None, compiler=None):
     if os.name != 'nt':
         raise ValueError('Compile the native installer on Windows.')
     client, manifest, output = map(Path, (client, manifest, output))
+    # Inno resolves relative Source paths beside its .iss, not our invocation.
+    # Keep the original spelling for link admission, then use the selected
+    # canonical directory when writing the explicit compiler file list.
+    value, files, full = selection(client, manifest, composition)
+    client = client.resolve(strict=True)
     if output.exists() or output.resolve().is_relative_to(client):
         raise ValueError('Installer output must be a new directory outside the client input.')
-    value, files, full = selection(client, manifest, composition)
     compiler = Path(compiler or Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Inno Setup 6/ISCC.exe')
     regular(compiler)
     kind = 'full' if full else 'client-only'
