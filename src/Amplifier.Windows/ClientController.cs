@@ -30,6 +30,7 @@ internal sealed class ClientController : IDisposable
 {
     public bool Preview { get; }
     public LocalHostSetup LocalSetup { get; }
+    public RemoteHostSetup RemoteSetup { get; }
     public Preferences Preferences { get; }
     public Outbox Outbox { get; }
     private readonly string preferencePath;
@@ -53,6 +54,7 @@ internal sealed class ClientController : IDisposable
     {
         Preview = preview;
         LocalSetup = localSetup ?? new LocalHostSetup();
+        RemoteSetup = new RemoteHostSetup(LocalSetup);
         preferencePath = Path.Combine(directory, "preferences.json");
         dismissals = new SharedDismissals(Path.Combine(directory, "dismissals.json"));
         _ = dismissals.Entries; // Preserve/report a corrupt journal; never reset silently.

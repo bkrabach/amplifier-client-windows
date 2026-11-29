@@ -98,3 +98,25 @@ The observed CA fingerprint is an additional TLS check, never a substitute for
 system trust. If trust needs consent, the original native host launcher presents
 the Windows question. No host credential or browser cookie is copied into the
 companion. Existing remote connections and saved reply intents are unchanged.
+
+## Guided remote connection
+
+`RemoteHostSetup` uses the same included canonical archive in a temporary folder
+restricted to the current Windows user. `HostHelperArchive` checks the selected
+archive/manifest digests and rejects traversal, duplicate names, links, special
+files and oversized expansion before executing the included interpreter. The
+canonical `consumer_bundles.validate_bundle` then checks the full inventory.
+`consumer_connection` owns certificate validation and the OS trust operation;
+the companion neither writes certificate stores nor duplicates certificate rules.
+
+An initial inspection returns the origin, digest and comparison code without
+changing trust. Settings requires an explicit code comparison with the original
+host before passing that digest back to the helper. It subsequently consumes the
+helper’s bound success result and enters ordinary browser pairing. No local host
+state, service or installation receipt is created. The controller retains a
+running helper if the person stops waiting, and removes its staging only once
+the child exits. Reopening Settings cannot automatically repeat that mutation.
+
+Portable tests exercise archive/confirmation binding. Native presentation checks
+exercise full/client-only choices. A real Windows remote certificate prompt and
+browser pairing still require a composed, exact-host acceptance run.

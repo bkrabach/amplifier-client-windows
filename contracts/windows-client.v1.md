@@ -31,7 +31,11 @@ Source implementation, physical acceptance and published delivery are distinct.
   canonical Unified host installer; ordinary client launch never installs or restarts
   a host. Reopening setup reuses a verified existing host, including a newer release,
   and authenticates readiness before restricted browser pairing. Unsigned development
-  packages are labeled honestly.
+  packages are labeled honestly. A full package can also validate a remote
+  connection file with the exact included host helper, without local installation.
+  Only explicit code comparison continues to the ordinary Windows trust prompt,
+  followed by existing restricted browser pairing. Cancelling the UI wait does
+  not replay or kill a trust change already awaiting its Windows outcome.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.

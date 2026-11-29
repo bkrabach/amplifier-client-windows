@@ -39,7 +39,8 @@ internal static class LocalHostUiChecks
                     window.Measure(new Size(720, 610));window.Arrange(new Rect(0, 0, 720, 610));
                     var buttons = Children(window).OfType<Button>().ToArray();
                     var local = buttons.Where(x => AutomationProperties.GetName(x) == "Set up Amplifier on this PC").ToArray();
-                    if (local.Length != (full ? 1 : 0) || !buttons.Any(x => (string?)x.Content == "Connect in browser"))
+                    var remote = buttons.Count(x => AutomationProperties.GetName(x) == "Open an Amplifier connection file");
+                    if (local.Length != (full ? 1 : 0) || remote != (full ? 1 : 0) || !buttons.Any(x => x.Content is string text && text == "Connect in browser"))
                         throw new InvalidDataException("Full and client-only setup choices differ from the contract.");
                 }
                 finally { window.Close(); }

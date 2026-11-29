@@ -54,3 +54,8 @@ Client launch and client updates never implicitly restart, reinstall or downgrad
 an existing host. Its own updater remains responsible for host generations,
 rollback and preserved work. An existing newer host can be reused after verified
 local readiness and normal Windows TLS trust; installer exit alone is not success.
+
+The same included runtime supports guided remote connection without installing
+a local service. A connection file carries public information only. The person
+compares the displayed code with the original host before Windows is asked to
+trust its scoped certificate. Trust and restricted chat pairing remain separate.

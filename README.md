@@ -75,3 +75,9 @@ trademarks or logos is subject to and must follow
 [Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/legal/intellectualproperty/trademarks/usage/general).
 Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
 Any use of third-party trademarks or logos are subject to those third-party's policies.
+
+The full package also offers **Open connection file…** for another computer.
+It validates the file with Unified’s included helper, asks you to compare the
+code on both computers, uses Windows’ ordinary certificate confirmation, then
+opens the existing restricted browser pairing flow. This does not install or
+start a host on this PC. Client-only downloads retain the trusted-address flow.

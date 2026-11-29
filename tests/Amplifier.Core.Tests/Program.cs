@@ -274,6 +274,7 @@ try {
     });
 } finally { Directory.Delete(temp,true); }
 passed += await LocalHostChecks.RunAsync();
+passed += await ConnectionHelperChecks.RunAsync();
 Console.WriteLine($"{passed} focused checks passed.");
 sealed class TestFailure(string message):Exception(message);
 sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> handle):HttpMessageHandler

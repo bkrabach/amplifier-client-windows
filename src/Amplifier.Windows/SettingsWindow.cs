@@ -1,4 +1,5 @@
 using Amplifier.Core;
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,6 +22,8 @@ internal sealed class SettingsWindow : Window
     private readonly TextBlock pairingStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
     private readonly Button connect = new() { Content = "Connect in browser", Padding = new Thickness(16, 8, 16, 8) };
     private readonly List<AvatarVisual> previews = new();
+    private Button? localSetupButton;
+    private Button? remoteSetupButton;
     private CancellationTokenSource? pairing;
     private bool closed;
     private readonly Dictionary<NoticeVisibility, RadioButton> noticeModes = new();
@@ -82,12 +85,13 @@ internal sealed class SettingsWindow : Window
         {
             var local = new Button { Content = "Set up on this PC", HorizontalAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 8, 0, 8) };
+            localSetupButton = local;
             AutomationProperties.SetName(local, "Set up Amplifier on this PC");
             connection.Children.Add(local);
             connection.Children.Add(new TextBlock { Text = "Includes everything needed to run Amplifier here. You can also connect to another computer below.", TextWrapping = TextWrapping.Wrap });
             local.Click += async (_, _) => {
                 pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;
-                local.IsEnabled = false;connect.IsEnabled = false;
+                SetConnectionBusy(true);
                 try {
                     var endpoint = await owner.LocalSetup.PrepareAsync(new Progress<string>(text => { if (!closed) pairingStatus.Text = text; }), active.Token);
                     if (closed || pairing != active) return;
@@ -98,10 +102,20 @@ internal sealed class SettingsWindow : Window
                 }
                 catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "You can continue setup here later. Any open installation window is still running."; }
                 catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }
-                finally { if (pairing == active) pairing = null;active.Dispose();local.IsEnabled = true;connect.IsEnabled = !owner.Preview;local.Content = "Continue on this PC"; }
+                finally { if (pairing == active) pairing = null;active.Dispose();SetConnectionBusy(false);local.Content = "Continue on this PC"; }
             };
         }
         connection.Children.Add(new TextBlock { Text = "Connect to an existing service", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
+        if (!owner.Preview && owner.LocalSetup.Package != null)
+        {
+            remoteSetupButton = new Button { Content = "Open connection file…", HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 0, 8) };
+            AutomationProperties.SetName(remoteSetupButton, "Open an Amplifier connection file");
+            remoteSetupButton.Click += async (_, _) => await ConnectFileAsync();
+            connection.Children.Add(remoteSetupButton);
+            connection.Children.Add(new TextBlock { Text = "Use the connection file from Amplifier on your other computer. You’ll compare a code on both computers before Windows confirms the secure connection.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) });
+        }
+
         connection.Children.Add(new Label { Content = "Service address", Target = address });connection.Children.Add(address);
         AutomationProperties.SetName(address, "Amplifier service address");
         connection.Children.Add(new Label { Content = "Name (optional)", Target = name });connection.Children.Add(name);
@@ -146,9 +160,51 @@ internal sealed class SettingsWindow : Window
         }
     }
     private static void Act(Action action) { try { action(); } catch (Exception e) { MessageBox.Show(e.Message, "Amplifier"); } }
+    private void SetConnectionBusy(bool busy)
+    {
+        connect.IsEnabled = !busy && !owner.Preview;
+        if (localSetupButton != null) localSetupButton.IsEnabled = !busy;
+        if (remoteSetupButton != null) remoteSetupButton.IsEnabled = !busy;
+    }
+    private async Task ConnectFileAsync()
+    {
+        var picker = new OpenFileDialog { Title = "Open an Amplifier connection file", Filter = "Amplifier connection (*.json)|*.json", CheckFileExists = true };
+        if (picker.ShowDialog(this) != true) return;
+        pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;SetConnectionBusy(true);
+        try
+        {
+            var endpoint = await owner.RemoteSetup.ConnectAsync(picker.FileName, ConfirmConnectionAsync,
+                new Progress<string>(text => { if (!closed) pairingStatus.Text = text; }), active.Token);
+            if (closed || pairing != active) return;
+            address.Text = endpoint.ToString();name.Clear();
+            if (owner.Preferences.Services.Any(x => new Endpoint(x.Address) == endpoint))
+                pairingStatus.Text = "This computer is already connected. Its secure connection is ready.";
+            else await PairAsync();
+        }
+        catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "Connection setup stopped here. Any open Windows confirmation can still finish; saved services are unchanged."; }
+        catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }
+        finally { if (pairing == active) pairing = null;active.Dispose();SetConnectionBusy(false); }
+    }
+    private Task<bool> ConfirmConnectionAsync(ConnectionInspection inspection, CancellationToken cancellation)
+    {
+        if (closed || cancellation.IsCancellationRequested) return Task.FromResult(false);
+        var dialog = new Window { Title = "Compare your Amplifier connection", Owner = this, Width = 550,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var panel = new StackPanel { Margin = new Thickness(24) };dialog.Content = panel;
+        panel.Children.Add(new TextBlock { Text = "Does this code match the one on your other computer?", FontSize = 20, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = inspection.ComparisonCode, FontFamily = new FontFamily("Consolas"), FontSize = 23,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 22, 0, 22) });
+        panel.Children.Add(new TextBlock { Text = "Compare with Amplifier on the computer you want to connect to. A matching code lets Windows confirm its secure connection. You’ll then approve this companion’s chat access in your browser.", TextWrapping = TextWrapping.Wrap });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, Padding = new Thickness(16, 8, 16, 8) };
+        var accept = new Button { Content = "Codes match", Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(12, 0, 0, 0) };
+        accept.Click += (_, _) => dialog.DialogResult = true;actions.Children.Add(cancel);actions.Children.Add(accept);panel.Children.Add(actions);
+        using var registration = cancellation.Register(() => dialog.Dispatcher.BeginInvoke(() => { if (dialog.IsVisible) dialog.Close(); }));
+        return Task.FromResult(dialog.ShowDialog() == true && !cancellation.IsCancellationRequested);
+    }
     private async Task PairAsync()
     {
-        pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;connect.IsEnabled = false;
+        pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;SetConnectionBusy(true);
         try
         {
             var endpoint = new Endpoint(address.Text);var label = name.Text;
@@ -165,6 +221,6 @@ internal sealed class SettingsWindow : Window
         }
         catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "Connection request canceled or expired. Saved services are unchanged."; }
         catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }
-        finally { if (pairing == active) { pairing = null;connect.IsEnabled = true; }active.Dispose(); }
+        finally { if (pairing == active) { pairing = null;SetConnectionBusy(false); }active.Dispose(); }
     }
 }
