@@ -120,3 +120,29 @@ the child exits. Reopening Settings cannot automatically repeat that mutation.
 Portable tests exercise archive/confirmation binding. Native presentation checks
 exercise full/client-only choices. A real Windows remote certificate prompt and
 browser pairing still require a composed, exact-host acceptance run.
+
+## Native outer installer
+
+The Windows client owns `installer/Amplifier.iss` and
+`scripts/package-installer.py`. Inno Setup packages the exact self-contained client
+tree for the current account, creates its Start-menu shortcut and registers its
+uninstaller. The full variant consumes Unified's `desktop.json` and checks the
+unchanged host archive, inventory and native setup hashes before compiling. The
+installer never invokes a package manager or installs a host. Opening Amplifier
+after installation shows the existing first-run local/remote choice.
+
+The application identity and current-user install folder are stable across
+updates. An active client must be closed explicitly before replacement; setup
+does not terminate it or a host. The uninstaller removes only its installed app
+files and shortcut. Connection settings, pending reply state, and independently
+installed Unified host/data remain. Switching from full to client-only requires
+removing the client app first, so an old embedded helper cannot silently survive
+that change. Signed update discovery/delivery and two-release rollback remain
+separate acceptance work; this unsigned candidate is not an automatic updater.
+
+Unified's full composition runs the same supplied installer tooling with
+`--client <composition>/Amplifier --client-manifest <exact manifest>
+--composition <composition>/desktop.json --output <new directory>`. Inno Setup
+exists on the build runner only. `installer.json` records exact client source,
+all included file hashes, composition hash, compiler identity and native setup
+artifact hash. The original host archive and host Setup.exe remain byte-identical.

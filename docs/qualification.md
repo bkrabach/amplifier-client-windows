@@ -97,3 +97,20 @@ to `.artifacts/client-win-x64.json` (or ARM64). Unified’s canonical desktop co
 combines it with the separately qualified host and native setup. Signed full
 distribution, real setup/upgrade/rollback, certificate consent, browser pairing
 and a clean Windows 11 account remain required before public consumer release.
+
+## Outer installer qualification
+
+The build workflow now compiles an unsigned current-user native installer and
+runs `scripts/test-installer.ps1` on the disposable hosted Windows account. It
+checks actual installation, every installed file hash, Start-menu registration,
+same-artifact reinstall, the installed application's native self-test, uninstall,
+and preservation of synthetic saved client state. It refuses an account that
+already contains client state. Evidence is `installer-checks/installer-checks.json`
+and the three native installer logs. Failed/unknown operations retain owned state.
+
+The full composed path uses the same template and fixture, with all host files in
+the verified inventory. Passing this check does not itself run local host setup,
+OS certificate consent, browser pairing, a two-release upgrade, or real Windows
+11 OOTB acceptance. Artifact receipts continue to say `signed: false` and
+`public_acceptance: false`; public release still requires protected signing and
+the remaining acceptance gates.

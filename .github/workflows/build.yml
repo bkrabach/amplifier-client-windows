@@ -21,6 +21,7 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
+      - run: python3 -B -m unittest discover -s tests/packaging -v
   windows:
     name: Windows build and rendering
     runs-on: windows-2025
@@ -51,12 +52,27 @@ jobs:
       - name: Package unsigned development build
         shell: pwsh
         run: Compress-Archive -Path .artifacts/preview-win-x64/* -DestinationPath .artifacts/amplifier-windows-preview-x64.zip
+      - name: Build current-user native installer
+        run: python -B scripts/package-installer.py --client .artifacts/preview-win-x64 --client-manifest .artifacts/client-win-x64.json --output .artifacts/client-only-installer
+      - name: Qualify installed client and preserved state
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -InstallerReceipt .artifacts/client-only-installer/installer.json -Output .artifacts/installer-checks
+      - name: Retain exact outer-installer tooling for full composition
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path .artifacts/installer-template/scripts,.artifacts/installer-template/installer | Out-Null
+          Copy-Item scripts/package-installer.py,scripts/test-installer.ps1 .artifacts/installer-template/scripts/
+          Copy-Item installer/Amplifier.iss .artifacts/installer-template/installer/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: unsigned-windows-preview-x64
           path: |
             .artifacts/amplifier-windows-preview-x64.zip
             .artifacts/native-checks.json
             .artifacts/client-win-x64.json
+            .artifacts/client-only-installer
+            .artifacts/installer-checks
+            .artifacts/installer-template
           retention-days: 7
           if-no-files-found: error
