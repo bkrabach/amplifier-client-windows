@@ -275,7 +275,8 @@ internal sealed class ClientController : IDisposable
     }
     public void ToggleTempo() { Preferences.HideTempo = !Preferences.HideTempo;Save();if (Preferences.HideTempo) tempo.Hide();else tempo.Show();Refresh(); }
     public string Status(string id) => id == Preferences.LocalInstallation?.RegistrationId && LocalServiceMessage != null ? LocalServiceMessage
-        : services.TryGetValue(id, out var runtime) ? runtime.Status + (runtime.DismissalStatus == null ? "" : " · " + runtime.DismissalStatus) : "Sign in in the workspace";
+        : services.TryGetValue(id, out var runtime) ? "Tempo · " + runtime.Status + (runtime.DismissalStatus == null ? "" : " · " + runtime.DismissalStatus)
+        : Preferences.Services.FirstOrDefault(x => x.Id == id)?.Paused == true ? "Tempo disconnected" : "Workspace";
     public async Task RegisterAsync(Endpoint endpoint, string label, string token, CancellationToken cancellation, string? existingId = null)
     {
         if (Preview) throw new InvalidOperationException("Connections are disabled in the isolated preview.");
@@ -383,7 +384,8 @@ internal sealed class ClientController : IDisposable
         AllRows = Services.Where(x => x.Observation != null).SelectMany(x => Presentation.Rows(x.Registration, x.Observation!, Preferences.IncludeWorking).Select(row => x.Details.Enrich(row, x.Observation!))).ToArray();
         Rows = Presentation.Sort(Presentation.ChatRows(AllRows.Where(x => Preview ? !Presentation.Dismissed(x, Preferences.Dismissed) : x.Dismissal == null || !dismissals.Hidden(services[x.RegistrationId].Registration, x.Dismissal))), Preferences.Services.Select(x => x.Id).ToArray(), Preferences.GroupByService);
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add(Connected ? BubbleCountLabel + " · " + Working + " working" : "No services connected").Enabled = false;
+        menu.Items.Add(Connected ? BubbleCountLabel + " · " + Working + " working"
+            : Preferences.Services.Count + (Preferences.Services.Count == 1 ? " computer" : " computers")).Enabled = false;
         menu.Items.Add("Open Amplifier", null, (_, _) => OpenDefault());
         menu.Items.Add("New message…", null, (_, _) => Compose()).Enabled = !Preview;
         var serviceMenu = new Forms.ToolStripMenuItem("Computers");
@@ -394,7 +396,7 @@ internal sealed class ClientController : IDisposable
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
         menu.Items.Add("Quit Amplifier", null, (_, _) => Quit());
         var previous = tray.ContextMenuStrip;tray.ContextMenuStrip = menu;previous?.Dispose();
-        tray.Text = Preview ? "Amplifier preview · synthetic activity" : Connected ? "Amplifier · " + BubbleCountLabel + " · " + Working + " working" : "Amplifier · disconnected";
+        tray.Text = Preview ? "Amplifier preview · synthetic activity" : Connected ? "Amplifier · " + BubbleCountLabel + " · " + Working + " working" : "Amplifier";
         tempo.Refresh();Changed?.Invoke();
     }
     public void Dispose()
