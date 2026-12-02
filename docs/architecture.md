@@ -75,8 +75,35 @@ its saved replies and private session data are retained, never retargeted.
 Only same-origin navigation stays embedded. External HTTP(S) user navigation opens
 in the normal browser, and redirected external navigation requires a click. Other
 schemes and credential-bearing URLs are refused. Certificate failures are canceled;
-no bypass, host objects or web-message bridge is installed. The canonical served
+no bypass or host objects are installed. The canonical served
 web client remains the sole workspace implementation.
+
+`WorkspaceChrome` integrates the shared web header with real Windows controls.
+WebView2's composition control avoids a child-window surface covering DWM's
+caption buttons. `WindowChrome` keeps the resize border and DWM buttons; native
+non-client hit tests use only validated title-area drag rectangles, retaining
+Windows movement, double-click, system menu and Snap. WebView2 CSS non-client
+handling stays off so there is only one movement owner. The controls' measured
+bounds and page zoom determine the available CSS rectangle; no guessed button
+width or device-pixel-ratio-to-zoom conversion is used.
+
+The [shared presentation adapter](https://github.com/microsoft/amplifier-client-web/blob/main/docs/native-window.md)
+is the only web-message capability. `CoreWebView2.WebMessageReceived` is bound to
+the current top-level view and registered origin; no frame handlers are attached.
+Only a bounded layout and a request to show the native computer menu are accepted.
+Current document revisions fence queued callbacks across navigation, resize and
+computer switches. Native state exposes only the displayed friendly name, geometry
+and scale, never other connections or credentials. Invalid input restores the
+ordinary native titlebar; an older page needs no bridge to remain usable.
+
+The separate native menu row is removed. F10 opens the application menu;
+Ctrl+Shift+M opens Computers; Ctrl+N opens a window; Ctrl+Shift+B opens the current
+destination in the default browser. These menus are also in the native window
+system menu. F11 toggles fullscreen. Failure panels offer Choose computer. The
+ordinary web navigation stays in place, and web sign-in/profile/draft owners are
+unchanged. Settings already makes Use for new windows a separate explicit action.
+Source and hosted checks do not by themselves establish a physical Windows 11
+Snap or installed-client acceptance result.
 
 `ActivationPipe` forwards allowlisted presentation intent to the existing process.
 The pipe is limited to the current OS user and desktop session, bounds input/time,

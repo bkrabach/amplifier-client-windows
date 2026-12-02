@@ -51,9 +51,17 @@ jobs:
       - name: Native workspace, isolated sessions and activation
         shell: pwsh
         run: |
+          $workspaceStarted = Get-Date
           $process = Start-Process .artifacts/preview-win-x64/Amplifier.exe -ArgumentList '--workspace-self-test' -PassThru
           if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'Workspace checks timed out' }
-          if ($process.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace-failure.txt"; throw 'Workspace checks failed' }
+          if ($process.ExitCode -ne 0) {
+            Write-Output "Workspace process exit: $($process.ExitCode)"
+            Get-ChildItem "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace*.txt" | Get-Content
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$workspaceStarted} -ErrorAction SilentlyContinue |
+              Where-Object { $_.ProviderName -in @('.NET Runtime','Application Error') -and $_.Message -match 'Amplifier' } |
+              Select-Object -First 3 -ExpandProperty Message
+            throw 'Workspace checks failed'
+          }
           Copy-Item "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace.json" .artifacts/workspace-checks.json
           Get-Content .artifacts/workspace-checks.json
       - name: Windows ARM64 compile only

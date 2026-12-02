@@ -30,7 +30,12 @@ Source implementation, physical acceptance and published delivery are distinct.
   destinations stay captured; ordinary reopening preserves the existing view and
   draft. Switching computers in a window restores each retained view without
   reloading. Explicit new windows are supported. External websites use the default
-  browser; no browser credential copying or general native script bridge.
+  browser. A single themed header retains real Windows caption controls, Snap,
+  movement, resizing and accessible keyboard navigation. Its compact computer
+  menu uses the shared native registry. A bounded presentation adapter may exchange
+  current-window geometry and open that native menu; it grants no credentials,
+  service control or general native script bridge. Unavailable and older pages
+  retain native window controls and menus without a duplicate navigation toolbar.
 - **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
   Quit ends the app and only its managed local service, with an active-work choice.
   Remote-only use starts no local host. New local installs start their service at

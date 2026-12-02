@@ -7,10 +7,15 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Interop;
+using WorkspaceBrowser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
 namespace Amplifier.Windows;
 
@@ -18,10 +23,16 @@ namespace Amplifier.Windows;
 internal static class WorkspaceChecks
 {
     private static void Require(bool value, string name) { if (!value) throw new InvalidDataException(name); }
-    private static async Task Until(Func<bool> complete)
+    private static async Task Until(Func<bool> complete, [CallerArgumentExpression("complete")] string condition = "")
     {
         var end = DateTime.UtcNow.AddSeconds(30);
-        while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out."); await Task.Delay(50); }
+        while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out: " + condition); await Task.Delay(50); }
+    }
+    private static async Task UntilScript(WorkspaceBrowser browser, string script, string expected)
+    {
+        var end = DateTime.UtcNow.AddSeconds(30);
+        while (await browser.CoreWebView2.ExecuteScriptAsync(script) != expected)
+        { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle: " + script); await Task.Delay(50); }
     }
     private static T? Descendant<T>(DependencyObject node) where T : DependencyObject
     {
@@ -32,10 +43,21 @@ internal static class WorkspaceChecks
         return null;
     }
     private static WorkspaceWindow[] Windows() => Application.Current.Windows.OfType<WorkspaceWindow>().ToArray();
-    private static async Task<WebView2> Ready(WorkspaceWindow window)
+    private static long Hit(Window window, Point point)
     {
-        WebView2? view = null;
-        await Until(() => (view = Descendant<WebView2>(window))?.CoreWebView2 != null);
+        var packed = unchecked((nint)(((int)point.Y << 16) | ((int)point.X & 0xffff)));
+        return (long)SendMessage(new WindowInteropHelper(window).Handle, 0x84, 0, packed);
+    }
+    private static bool NativeCaption(WorkspaceWindow window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (DwmGetWindowAttribute(hwnd, 5, out var buttons, Marshal.SizeOf<NativeRect>()) != 0 || !GetWindowRect(hwnd, out var outer)) return false;
+        return Hit(window, new Point(outer.Left + (buttons.Left + buttons.Right) / 2, outer.Top + (buttons.Top + buttons.Bottom) / 2)) == 9;
+    }
+    private static async Task<WorkspaceBrowser> Ready(WorkspaceWindow window)
+    {
+        WorkspaceBrowser? view = null;
+        await Until(() => (view = Descendant<WorkspaceBrowser>(window))?.CoreWebView2 != null);
         var end = DateTime.UtcNow.AddSeconds(30);
         while (await view!.CoreWebView2.ExecuteScriptAsync("Boolean(document.getElementById('workspace-check'))") != "true")
         { if (DateTime.UtcNow > end) throw new TimeoutException("Synthetic workspace did not render."); await Task.Delay(50); }
@@ -62,6 +84,32 @@ internal static class WorkspaceChecks
             owner.Preferences.Services.AddRange([first, other]); owner.Preferences.PreferredId = first.Id; owner.Save();
             owner.OpenDefault(); await Until(() => Windows().Length == 1);
             var firstWindow = Windows().Single(); var firstView = await Ready(firstWindow);
+            await Until(() => firstWindow.IntegratedHeader);
+            await Until(() => Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(220, 15))) == 2);
+            Require(Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(60, 15))) == 1,
+                "Interactive web header was treated as draggable native caption.");
+            Require(NativeCaption(firstWindow), "The native maximize caption region was lost.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.amplifierWindow.getState().computerName") == "\"First account\"", "Native header lost its captured computer.");
+            Require(Descendant<System.Windows.Controls.Menu>(firstWindow) == null, "The extra native menu row remains.");
+            firstView.ZoomFactor = 2;
+            await Until(() => firstWindow.IntegratedHeader);
+            await UntilScript(firstView, "window.amplifierWindow.getState().scale", "2");
+            await Until(() => Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(220, 15))) == 2);
+            Require(Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(60, 15))) == 1,
+                "Zoom moved the web controls into the native drag area.");
+            firstView.ZoomFactor = 1;
+            await UntilScript(firstView, "window.amplifierWindow.getState().scale", "1");
+            firstWindow.Width -= 80; firstWindow.Height -= 40;
+            await Until(() => firstWindow.IntegratedHeader
+                && Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(220, 15))) == 2);
+            firstWindow.ToggleFullScreen();
+            await Until(() => !firstWindow.IntegratedHeader);
+            await UntilScript(firstView, "window.amplifierWindow.getState().visible", "false");
+            firstWindow.ToggleFullScreen();
+            await Until(() => firstWindow.IntegratedHeader);
+            await firstView.CoreWebView2.ExecuteScriptAsync("document.body.append(Object.assign(document.createElement('iframe'), {src: '/frame'}))");
+            await UntilScript(firstView, "Boolean(document.querySelector('iframe')?.contentWindow.document.getElementById('workspace-check'))", "true");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("Boolean(document.querySelector('iframe').contentWindow.amplifierWindow)") == "false", "A subframe gained the native adapter.");
             await firstView.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('account', 'one'); window.unsentDraft = 'kept';");
             owner.OpenDefault(); Require(Windows().Length == 1, "Repeated opening should reuse the window.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Reopening reloaded a draft.");
@@ -149,7 +197,36 @@ internal static class WorkspaceChecks
             local.State = "running";
             Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == null, "Canonical health did not settle the previous start.");
         }
-        catch (Exception error) { failure = error; }
+        catch (Exception error)
+        {
+            failure = error;
+            // These windows contain only this check's disposable loopback document.
+            // Retain geometry and its bounded presentation message, never page content.
+            var window = Windows().FirstOrDefault();
+            if (window != null)
+            {
+                var view = Descendant<WorkspaceBrowser>(window);
+                var handle = new WindowInteropHelper(window).Handle;
+                var captionResult = DwmGetWindowAttribute(handle, 5, out var buttons, Marshal.SizeOf<NativeRect>());
+                var measured = GetWindowRect(handle, out var outer);
+                string? page = null;
+                string? engineViewport = null;
+                if (view?.CoreWebView2 != null)
+                    try
+                    {
+                        page = await view.CoreWebView2.ExecuteScriptAsync("JSON.stringify({state:window.amplifierWindow?.getState?.(),lastLayout:window.lastHeaderLayout,width:innerWidth,height:innerHeight})");
+                        engineViewport = await view.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.getLayoutMetrics", "{}");
+                    }
+                    catch (Exception diagnosis) { page = diagnosis.GetType().Name; }
+                File.WriteAllText(Path.Combine(resultDirectory, "workspace-presentation.txt"), JsonSerializer.Serialize(new {
+                    integrated = window.IntegratedHeader, window.IsVisible, window.WindowState,
+                    captionResult, buttons = new { buttons.Left, buttons.Top, buttons.Right, buttons.Bottom },
+                    measured, outer = new { outer.Left, outer.Top, outer.Right, outer.Bottom },
+                    workArea = new { SystemParameters.WorkArea.Width, SystemParameters.WorkArea.Height },
+                    view = view == null ? null : new { view.ActualWidth, view.ActualHeight, view.IsLoaded, view.ZoomFactor }, page, engineViewport
+                }, new JsonSerializerOptions { WriteIndented = true }));
+            }
+        }
         finally
         {
             owner?.Dispose(); stop.Cancel(); server.Stop(); await serving;
@@ -163,10 +240,11 @@ internal static class WorkspaceChecks
                 passed = failure == null && cleaned, realWebView2 = true, serverStopped = true, windowsClosed = Windows().Length == 0,
                 privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
                 syntheticLocalLifecycle = failure == null,
+                integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and loopback pages; simulated local owner for consent/uncertainty. No live installation, account or managed service acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
-        if (failure != null) throw failure;
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
     }
     private sealed class SyntheticInstalledService : IInstalledLocalService
@@ -214,7 +292,24 @@ internal static class WorkspaceChecks
                         if (Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) break;
                     }
                     if (!Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
-                    var body = "<!doctype html><html><title>Amplifier test</title><body><h1 id='workspace-check'>Amplifier workspace</h1><textarea aria-label='Draft'></textarea></body></html>";
+                    var body = """
+                        <!doctype html><html><title>Amplifier test</title><body style="margin:0">
+                        <h1 id="workspace-check">Amplifier workspace</h1><textarea aria-label="Draft"></textarea>
+                        <script>
+                        function header() {
+                          const adapter = window.amplifierWindow, state = adapter?.getState();
+                          if (!state) return;
+                          const r = state.rect;
+                          const dragRegions = state.visible && r ? [{x:r.x + 180/state.scale,y:r.y,
+                            width:Math.max(1,r.width - 180/state.scale),height:r.height}] : [];
+                          window.lastHeaderLayout = {version:1,type:'layout',revision:state.revision,
+                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A'};
+                          adapter.postMessage(window.lastHeaderLayout);
+                        }
+                        addEventListener('amplifier-window-changed', header);
+                        addEventListener('resize', header); header();
+                        </script></body></html>
+                        """;
                     var response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);
                     await stream.WriteAsync(response, request.Token);
                 }
@@ -223,4 +318,8 @@ internal static class WorkspaceChecks
         }
         catch (Exception error) when (error is OperationCanceledException or SocketException) { }
     }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out NativeRect value, int size);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out NativeRect value);
+    [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int message, nint w, nint l);
 }

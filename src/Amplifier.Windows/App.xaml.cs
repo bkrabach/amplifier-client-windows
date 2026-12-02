@@ -26,6 +26,13 @@ public partial class App : Application
         if (e.Args.SequenceEqual(new[] { "--workspace-self-test" }))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
+            // The synthetic fixture must also retain failures raised from native
+            // window callbacks outside the awaited test body. This does not handle
+            // or suppress the exception, or touch normal application startup.
+            DispatcherUnhandledException += (_, failure) => {
+                Directory.CreateDirectory(results);
+                File.WriteAllText(Path.Combine(results, "workspace-callback-failure.txt"), failure.Exception.ToString());
+            };
             try { await WorkspaceChecks.RunAsync(results); Shutdown(0); }
             catch (Exception error) { Directory.CreateDirectory(results); File.WriteAllText(Path.Combine(results, "workspace-failure.txt"), error.ToString()); Shutdown(1); }
             return;
