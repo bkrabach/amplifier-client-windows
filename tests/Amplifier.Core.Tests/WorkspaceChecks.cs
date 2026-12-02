@@ -43,6 +43,9 @@ internal static class WorkspaceChecks
                 ["--register-setup-result", @"C:\setup.json"] })
                 Reject(() => ClientActivation.Parse(args));
             Assert(ClientActivation.Parse(["--background"]).Workspace.Background);
+            var background = ClientActivation.Parse(["--background-installation", key]);
+            Assert(background.InstallationKey == key && background.Workspace.Background
+                && ClientActivation.Parse(background.Arguments()) == background);
         });
         Check("setup registration requires a completed result, never a pending or failed operation", () =>
         {

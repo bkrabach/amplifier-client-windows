@@ -128,6 +128,10 @@ internal static class WorkspaceChecks
             owner.Activate(new(Background: true));
             await Until(() => owner.LocalServiceMessage != null);
             Require(local.Changes == 0, "Background launch restarted a deliberately stopped service.");
+            var windowCount = Windows().Length;
+            await owner.ActivateNative(ClientActivation.Parse(["--background-installation", managed.RegistryKey]));
+            Require(local.Changes == 0 && Windows().Length == windowCount,
+                "The installed background entry opened a window or changed the stopped service.");
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
             var asked = false;

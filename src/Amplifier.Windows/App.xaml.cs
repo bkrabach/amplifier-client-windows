@@ -45,7 +45,7 @@ public partial class App : Application
             return;
         }
         var preview = e.Args.Contains("--preview", StringComparer.Ordinal);
-        var registrationRequest = e.Args.FirstOrDefault() is "--register-installation" or "--register-setup-result";
+        var registrationRequest = e.Args.FirstOrDefault() is "--register-installation" or "--register-setup-result" or "--background-installation";
         try
         {
             var activation = e.Args.FirstOrDefault() == "--register-setup-result"
@@ -65,7 +65,7 @@ public partial class App : Application
             var presenting = false;
             async Task Activate(ClientActivation command)
             {
-                if (command.InstallationKey == null && !presenting) { presenting = true; controller.Start(); }
+                if ((command.InstallationKey == null || command.Workspace.Background) && !presenting) { presenting = true; controller.Start(); }
                 await controller.ActivateNative(command);
             }
             activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => Activate(command)).Task.Unwrap());

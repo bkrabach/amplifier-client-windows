@@ -8,15 +8,15 @@ public sealed record ClientActivation(WorkspaceActivation Workspace, string? Ins
 {
     public static ClientActivation Parse(string[] args)
     {
-        if (args.FirstOrDefault() != "--register-installation") return new(WorkspaceActivation.Parse(args));
+        if (args.FirstOrDefault() is not ("--register-installation" or "--background-installation")) return new(WorkspaceActivation.Parse(args));
         if (args.Length != 2 || args[1] == null
             || !Regex.IsMatch(args[1], @"\AAmplifierUnified-[0-9a-f]{16}\z", RegexOptions.CultureInvariant))
             throw new ArgumentException("Choose the installed Amplifier entry created by Setup.");
-        return new(new(), args[1]);
+        return new(new(Background: args[0] == "--background-installation"), args[1]);
     }
 
     public string[] Arguments() => InstallationKey is { } key
-        ? ["--register-installation", key]
+        ? [Workspace.Background ? "--background-installation" : "--register-installation", key]
         : Workspace.Arguments();
 }
 

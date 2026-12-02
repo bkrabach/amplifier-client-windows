@@ -111,7 +111,9 @@ running app accepts this through its existing per-user/session pipe and confirms
 only after saving. Repeated setup preserves the selected computer, name,
 credentials and pending start/stop intent. Registration opens no workspace or
 service; a separate ordinary launch may do so. `--background` observes status and
-shows the tray without starting a deliberately stopped service. Sign-in policy
+shows the tray without starting a deliberately stopped service. The installed
+owner can use `--background-installation` with its exact key to combine that
+registration and passive startup in one process. Sign-in policy
 remains with the installed service owner; no second task or startup list is used.
 
 A pending start/stop is saved before invocation and retained when completion is

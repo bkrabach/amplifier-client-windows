@@ -123,6 +123,7 @@ internal sealed class ClientController : IDisposable
     {
         if (activation.InstallationKey is not { } key) { Activate(activation.Workspace); return; }
         await RegisterInstalled(key);
+        if (activation.Workspace.Background) Activate(activation.Workspace);
         // Setup waits for registration, then separately offers the ordinary app launch.
     }
     private async Task CheckLocalStatus()
