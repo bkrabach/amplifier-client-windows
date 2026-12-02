@@ -104,9 +104,8 @@ Opening an existing workspace does not rescan the installation or reload the pag
 Quit confirms before stopping a running service because the current observation
 does not report active work. Close never stops it; remote registrations never
 claim ownership even on loopback. Existing scheduled sign-in choices are not
-rewritten. Setup uses `--register-setup-result` with its completed result file, or
-`--register-installation` with its exact existing Apps-list key. The result only
-selects a record: the app rechecks the installed owner before saving it. An already
+rewritten. Setup uses `--register-installation` with its exact existing Apps-list key.
+The key only selects a record: the app rechecks the installed owner before saving it. An already
 running app accepts this through its existing per-user/session pipe and confirms
 only after saving. Repeated setup preserves the selected computer, name,
 credentials and pending start/stop intent. Registration opens no workspace or

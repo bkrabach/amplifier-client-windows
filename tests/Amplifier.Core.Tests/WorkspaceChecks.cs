@@ -47,19 +47,6 @@ internal static class WorkspaceChecks
             Assert(background.InstallationKey == key && background.Workspace.Background
                 && ClientActivation.Parse(background.Arguments()) == background);
         });
-        Check("setup registration requires a completed result, never a pending or failed operation", () =>
-        {
-            JsonElement Result(string status, bool ok = true, int schemaVersion = 1) =>
-                JsonSerializer.SerializeToElement(new { schemaVersion, ok, status, root = @"C:\Amplifier" });
-            Assert(InstallerResult.Root(Result("installed")) == @"C:\Amplifier");
-            Assert(InstallerResult.Root(Result("ready")) == @"C:\Amplifier");
-            foreach (var value in new[] { Result("waiting"), Result("unknown"), Result("ready", false), Result("ready", true, 2) })
-            {
-                var refused = false;
-                try { InstallerResult.Root(value); } catch (InvalidDataException) { refused = true; }
-                Assert(refused);
-            }
-        });
         Check("browser sessions are stable per connection and never shared across accounts", () =>
         {
             var key = WorkspacePolicy.SessionKey(first);

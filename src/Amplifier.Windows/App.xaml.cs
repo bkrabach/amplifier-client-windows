@@ -45,11 +45,10 @@ public partial class App : Application
             return;
         }
         var preview = e.Args.Contains("--preview", StringComparer.Ordinal);
-        var registrationRequest = e.Args.FirstOrDefault() is "--register-installation" or "--register-setup-result" or "--background-installation";
+        var registrationRequest = e.Args.FirstOrDefault() is "--register-installation" or "--background-installation";
         try
         {
-            var activation = e.Args.FirstOrDefault() == "--register-setup-result"
-                ? new InstalledLocalService().SetupActivation(e.Args) : ClientActivation.Parse(e.Args);
+            var activation = ClientActivation.Parse(e.Args);
             var pipeName = ActivationPipe.Name(preview);
             singleton = new Mutex(true, "Local\\" + pipeName, out var first);
             if (!first) { await ActivationPipe.Forward(pipeName, activation); Shutdown(); return; }

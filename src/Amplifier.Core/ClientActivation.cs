@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using System.Text.Json;
 
 namespace Amplifier.Core;
 
@@ -18,19 +17,4 @@ public sealed record ClientActivation(WorkspaceActivation Workspace, string? Ins
     public string[] Arguments() => InstallationKey is { } key
         ? [Workspace.Background ? "--background-installation" : "--register-installation", key]
         : Workspace.Arguments();
-}
-
-public static class InstallerResult
-{
-    // This is only a selection hint. The installed owner must validate it again.
-    public static string Root(JsonElement value)
-    {
-        if (value.GetProperty("schemaVersion").GetInt32() != 1
-            || !value.GetProperty("ok").GetBoolean()
-            || value.GetProperty("status").GetString() is not ("installed" or "ready")
-            || value.GetProperty("root").GetString() is not { } root
-            || root.Length is < 3 or > 1024 || root.Any(char.IsControl))
-            throw new InvalidDataException("Amplifier Setup has not confirmed an installed computer.");
-        return root;
-    }
 }
