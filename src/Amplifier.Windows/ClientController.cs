@@ -114,20 +114,30 @@ internal sealed class ClientController : IDisposable
         try
         {
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
-            if (selected.Id == Preferences.LocalInstallation?.RegistrationId && !workspaces.HasWindow(selected.Id))
-            {
-                var localReady = await (localStartup is { IsCompleted: false } ? localStartup : (localStartup = EnsureLocalRunning()));
-                localStartup = null;
-                if (!localReady) { MessageBox.Show(LocalServiceMessage ?? "Amplifier is opening on this PC. Please wait a moment.", "Amplifier"); return; }
-            }
-            if (!Preferences.Services.Any(x => x.Id == selected.Id && x.Address == selected.Address && x.HostIdentity == selected.HostIdentity))
-                throw new InvalidOperationException("This computer changed while it was opening. Choose it again in Settings.");
+            await PrepareComputer(selected);
             workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
     }
     public void OpenDefault() => Activate(new());
     public void OpenComputer(string id, bool newWindow = false) => Activate(new(id, NewWindow: newWindow));
+    private async Task PrepareComputer(Registration selected)
+    {
+        if (selected.Id == Preferences.LocalInstallation?.RegistrationId && !workspaces.HasWindow(selected.Id))
+        {
+            var ready = await (localStartup is { IsCompleted: false } ? localStartup : (localStartup = EnsureLocalRunning()));
+            localStartup = null;
+            if (!ready) throw new InvalidOperationException(LocalServiceMessage ?? "Amplifier is opening on this PC. Please wait a moment.");
+        }
+        if (!Preferences.Services.Any(x => x.Id == selected.Id && x.Address == selected.Address && x.HostIdentity == selected.HostIdentity))
+            throw new InvalidOperationException("This computer changed while it was opening. Choose it again in Settings.");
+    }
+    internal async Task SwitchComputer(WorkspaceWindow window, string id)
+    {
+        var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, id);
+        await PrepareComputer(selected);
+        window.Present(selected);
+    }
     public void OpenChat(NoticeRow row)
     {
         if (Preview) { OpenSettings();return; }

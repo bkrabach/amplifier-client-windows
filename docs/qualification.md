@@ -74,8 +74,8 @@ windows and no service writes. Historical PWA-launch qualification does not tran
 
 `--workspace-self-test` opens only synthetic loopback pages in a unique temporary
 user directory. It exercises real WebView2 rendering, separate account storage,
-same-registration session sharing, draft-preserving repeated opens, exact chat
-reuse, current-user named-pipe activation and owned profile cleanup. It never uses
+same-registration session sharing, same-window computer switching with both
+drafts retained, repeated opens, exact chat reuse, current-user named-pipe activation and owned profile cleanup. It never uses
 saved computer credentials or operates a service. The ordinary Windows build job
 retains its finite result; this is distinct from physical sign-in/installer evidence.
 Core checks also cover exact removed-target refusal, URI/scheme boundaries, session

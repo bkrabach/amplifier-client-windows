@@ -17,14 +17,13 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
 {
     private readonly List<WorkspaceWindow> windows = new();
     private readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new();
-    public bool HasWindow(string registrationId) => windows.Any(x => x.RegistrationId == registrationId);
+    public bool HasWindow(string registrationId) => windows.Any(x => x.HasRegistration(registrationId));
     public Task<CoreWebView2Environment> Environment(Registration registration)
     {
         var key = WorkspacePolicy.SessionKey(registration);
         if (!environments.TryGetValue(key, out var pending) || pending.IsFaulted || pending.IsCanceled)
         {
-            var profile = Path.Combine(directory, "web-sessions", key);
-            pending = CoreWebView2Environment.CreateAsync(userDataFolder: profile);
+            pending = CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(directory, "web-sessions", key));
             environments[key] = pending;
         }
         return pending;
@@ -35,8 +34,8 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         if (target != null && WorkspacePolicy.Classify(origin, target) != WorkspaceNavigation.Inside)
             throw new InvalidOperationException("That destination belongs to a different computer.");
         var key = WorkspacePolicy.SessionKey(registration);
-        var existing = !newWindow ? windows.LastOrDefault(x => x.SessionKey == key && (target == null || x.Destination == target)) : null;
-        if (existing != null) { existing.BringForward(); return; }
+        var existing = !newWindow ? windows.LastOrDefault(x => x.Contains(key, target)) : null;
+        if (existing != null) { existing.Present(registration, target); existing.BringForward(); return; }
         var window = new WorkspaceWindow(owner, this, registration, target ?? origin.Origin);
         windows.Add(window);
         window.Activated += (_, _) => { windows.Remove(window); windows.Add(window); };
@@ -45,73 +44,126 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     }
     public void CloseRegistration(string id)
     {
-        foreach (var window in windows.Where(x => x.RegistrationId == id).ToArray()) window.Close();
+        foreach (var window in windows.Where(x => x.HasRegistration(id)).ToArray()) window.RemoveRegistration(id);
     }
     public void Dispose() { foreach (var window in windows.ToArray()) window.Close(); windows.Clear(); environments.Clear(); }
 }
 
+/// A window retains each visited computer's view, including its unsent draft and current page.
 internal sealed class WorkspaceWindow : Window
 {
     private readonly ClientController owner;
     private readonly WorkspaceWindows manager;
-    private readonly Registration registration;
-    private readonly Endpoint endpoint;
-    private readonly WebView2 web = new();
-    private readonly Grid page = new();
-    private readonly StackPanel notice = new() { Margin = new Thickness(40), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 };
-    private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 18, Margin = new Thickness(0, 0, 0, 18) };
+    private readonly Grid pages = new();
+    private readonly Dictionary<string, WorkspaceView> views = new();
     private readonly MenuItem computers = new() { Header = "_Computers" };
+    private WorkspaceView current = null!;
     private bool closed;
-    private bool initializing;
-    public string RegistrationId => registration.Id;
-    public string SessionKey { get; }
-    public Uri Destination { get; private set; }
+    public string RegistrationId => current.Registration.Id;
+    public string SessionKey => current.SessionKey;
+    public Uri Destination => current.Destination;
+    public bool HasRegistration(string id) => views.Values.Any(x => x.Registration.Id == id);
+    public bool Contains(string key, Uri? target) => views.TryGetValue(key, out var view) && (target == null || view.Destination == target);
 
     public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination)
     {
-        this.owner = owner; this.manager = manager; this.registration = registration;
-        endpoint = new Endpoint(registration.Address); Destination = destination; SessionKey = WorkspacePolicy.SessionKey(registration);
-        Title = registration.Label + " — Amplifier"; Width = 1200; Height = 820; MinWidth = 480; MinHeight = 360;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        AutomationProperties.SetName(web, "Amplifier workspace on " + registration.Label);
+        this.owner = owner; this.manager = manager;
+        Width = 1200; Height = 820; MinWidth = 480; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var root = new DockPanel(); Content = root;
         var menu = new Menu(); DockPanel.SetDock(menu, Dock.Top); root.Children.Add(menu);
         var app = new MenuItem { Header = "_Amplifier" }; menu.Items.Add(app); menu.Items.Add(computers);
-        Item(app, "_New window", () => owner.OpenComputer(registration.Id, newWindow: true));
+        Item(app, "_New window", () => owner.OpenComputer(RegistrationId, newWindow: true));
         Item(app, "Open in default _browser", () => owner.Open(Destination));
         app.Items.Add(new Separator()); Item(app, "_Settings…", owner.OpenSettings);
         Item(app, "_Close window", Close); Item(app, "_Quit Amplifier", owner.Quit);
-        page.Children.Add(web); notice.Children.Add(message); page.Children.Add(notice); root.Children.Add(page);
-        owner.Changed += RefreshComputers; RefreshComputers();
-        Loaded += async (_, _) => await Initialize();
-        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; web.Dispose(); };
+        root.Children.Add(pages); Present(registration, destination);
+        owner.Changed += RefreshComputers;
+        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; foreach (var view in views.Values) view.Dispose(); views.Clear(); };
     }
     private static void Item(MenuItem parent, string name, Action action)
     {
         var item = new MenuItem { Header = name }; item.Click += (_, _) => action(); parent.Items.Add(item);
     }
+    public void Present(Registration registration, Uri? destination = null)
+    {
+        if (closed) return;
+        var key = WorkspacePolicy.SessionKey(registration);
+        if (!views.TryGetValue(key, out var view))
+        {
+            view = new WorkspaceView(owner, manager, registration, destination ?? new Endpoint(registration.Address).Origin);
+            views.Add(key, view); pages.Children.Add(view.Root);
+        }
+        else if (destination != null && view.Destination != destination)
+            throw new InvalidOperationException("Open that chat in another window to keep the current draft.");
+        current = view;
+        foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
+        RefreshComputers();
+    }
+    public void RemoveRegistration(string id)
+    {
+        foreach (var pair in views.Where(x => x.Value.Registration.Id == id).ToArray())
+        { pages.Children.Remove(pair.Value.Root); pair.Value.Dispose(); views.Remove(pair.Key); }
+        if (views.Count == 0) { Close(); return; }
+        if (!views.ContainsKey(current.SessionKey)) Present(views.Values.Last().Registration);
+        RefreshComputers();
+    }
     private void RefreshComputers()
     {
-        var current = owner.Preferences.Services.FirstOrDefault(x => x.Id == registration.Id);
-        Title = (current?.Label ?? registration.Label) + " — Amplifier";
+        if (closed) return;
+        var selected = owner.Preferences.Services.FirstOrDefault(x => x.Id == RegistrationId);
+        Title = (selected?.Label ?? current.Registration.Label) + " — Amplifier";
         computers.Items.Clear();
         foreach (var computer in owner.Preferences.Services)
         {
-            var item = new MenuItem { Header = computer.Label, IsCheckable = true, IsChecked = computer.Id == registration.Id };
-            item.Click += (_, _) => owner.OpenComputer(computer.Id); computers.Items.Add(item);
+            var item = new MenuItem { Header = computer.Label, IsCheckable = true, IsChecked = computer.Id == RegistrationId };
+            item.Click += async (_, _) =>
+            {
+                try { await owner.SwitchComputer(this, computer.Id); }
+                catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
+            };
+            computers.Items.Add(item);
         }
         computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", owner.OpenSettings);
     }
+    public void BringForward()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Show(); Activate();
+    }
+}
+
+internal sealed class WorkspaceView : IDisposable
+{
+    private readonly ClientController owner;
+    private readonly WorkspaceWindows manager;
+    private readonly Endpoint endpoint;
+    private readonly WebView2 web = new();
+    private readonly StackPanel notice = new() { Margin = new Thickness(40), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 };
+    private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 18, Margin = new Thickness(0, 0, 0, 18) };
+    private bool disposed;
+    private bool initialized;
+    public Registration Registration { get; }
+    public string SessionKey { get; }
+    public Uri Destination { get; private set; }
+    public Grid Root { get; } = new();
+
+    public WorkspaceView(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination)
+    {
+        this.owner = owner; this.manager = manager; Registration = registration;
+        endpoint = new Endpoint(registration.Address); Destination = destination; SessionKey = WorkspacePolicy.SessionKey(registration);
+        AutomationProperties.SetName(web, "Amplifier workspace on " + registration.Label);
+        Root.Children.Add(web); notice.Children.Add(message); Root.Children.Add(notice);
+        Root.Loaded += async (_, _) => { if (!initialized) { initialized = true; await Initialize(); } };
+    }
     private async Task Initialize()
     {
-        if (closed || initializing) return;
-        initializing = true; ShowNotice("Opening Amplifier…");
+        ShowNotice("Opening Amplifier…");
         try
         {
-            var environment = await manager.Environment(registration);
-            if (closed) return;
+            var environment = await manager.Environment(Registration);
+            if (disposed) return;
             await web.EnsureCoreWebView2Async(environment);
-            if (closed) return;
+            if (disposed) return;
             var core = web.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
@@ -141,7 +193,7 @@ internal sealed class WorkspaceWindow : Window
                 if (!e.IsUserInitiated || !Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)) return;
                 switch (WorkspacePolicy.Classify(endpoint, target))
                 {
-                    case WorkspaceNavigation.Inside: manager.Open(registration, target, newWindow: true); break;
+                    case WorkspaceNavigation.Inside: manager.Open(Registration, target, newWindow: true); break;
                     case WorkspaceNavigation.Browser: owner.Open(target); break;
                 }
             };
@@ -157,12 +209,11 @@ internal sealed class WorkspaceWindow : Window
         {
             ShowNotice("Install Microsoft Edge WebView2 Runtime to open Amplifier on this PC.", "Get WebView2", () => owner.Open(new Uri("https://developer.microsoft.com/microsoft-edge/webview2/")));
         }
-        catch (Exception) { if (!closed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept."); }
-        finally { initializing = false; }
+        catch (Exception) { if (!disposed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept."); }
     }
     private void ShowNotice(string text, string? action = null, Action? clicked = null)
     {
-        if (closed) return;
+        if (disposed) return;
         message.Text = text;
         while (notice.Children.Count > 1) notice.Children.RemoveAt(1);
         if (action != null)
@@ -172,9 +223,5 @@ internal sealed class WorkspaceWindow : Window
         }
         web.Visibility = Visibility.Collapsed; notice.Visibility = Visibility.Visible;
     }
-    public void BringForward()
-    {
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Show(); Activate();
-    }
+    public void Dispose() { disposed = true; web.Dispose(); }
 }

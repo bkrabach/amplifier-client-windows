@@ -28,7 +28,8 @@ Source implementation, physical acceptance and published delivery are distinct.
 - **WP6: Native workspace.** One registry feeds windows, Settings and Tempo.
   Persistent web sessions are isolated by registration and host binding. Exact
   destinations stay captured; ordinary reopening preserves the existing view and
-  draft. Explicit new windows are supported. External websites use the default
+  draft. Switching computers in a window restores each retained view without
+  reloading. Explicit new windows are supported. External websites use the default
   browser; no browser credential copying or general native script bridge.
 - **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
   Quit ends the app and only its managed local service, with an active-work choice.

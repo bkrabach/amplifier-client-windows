@@ -11,8 +11,8 @@ consumer release.
 ## Try the workspace
 
 Open `Amplifier.exe`, add the computer's Amplifier address, then sign in normally.
-Use **Computers** to open another computer without replacing your current window.
-**Amplifier → New window** opens another window on the same computer. Closing a
+Use **Computers** to switch within the same window; each computer keeps its page
+and draft. **Amplifier → New window** opens a separate window. Closing a
 window leaves the app running; use **Quit Amplifier** to exit.
 
 If Amplifier is already installed locally, choose **Settings → Computers → Use this

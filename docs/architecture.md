@@ -64,8 +64,11 @@ session and may require sign-in again. Existing open views are not retargeted.
 `WorkspaceWindows` owns WebView2 environments and windows. Persistent user-data
 folders use the SHA-256 of registration ID, normalized origin and host binding.
 Two registrations on the same origin deliberately retain separate account sessions.
-An explicit chat reuses only its matching window, or creates a new one; default
-opening reuses an existing window without navigating. Changing preferred computer
+Each window retains its visited computer views in memory; this is rendering
+state, not another computer registry. The Computers menu switches that window to
+the chosen view without reloading either page or losing drafts. Explicit New
+window stays separate. An exact chat reuses a matching retained view, or creates a
+new window; default opening resumes an existing view without navigating. Changing preferred computer
 never changes an existing window. Forget asks before closing that computer's views;
 its saved replies and private session data are retained, never retargeted.
 

@@ -25,6 +25,7 @@ internal static class WorkspaceChecks
     }
     private static T? Descendant<T>(DependencyObject node) where T : DependencyObject
     {
+        if (node is UIElement element && element.Visibility != Visibility.Visible) return null;
         if (node is T match) return match;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
             if (Descendant<T>(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
@@ -67,6 +68,16 @@ internal static class WorkspaceChecks
             owner.Prefer(other); owner.OpenDefault(); await Until(() => Windows().Length == 2);
             var otherWindow = Windows().Single(x => x.RegistrationId == other.Id); var otherView = await Ready(otherWindow);
             Require(await otherView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null", "Computer sessions leaked.");
+            await owner.SwitchComputer(firstWindow, other.Id);
+            var switched = await Ready(firstWindow);
+            Require(Windows().Length == 2 && firstWindow.RegistrationId == other.Id, "Computer switch created another window.");
+            Require(await switched.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null", "Switched view reused another account's session.");
+            await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft = 'other draft';");
+            await owner.SwitchComputer(firstWindow, first.Id);
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Switching computers discarded the first draft.");
+            await owner.SwitchComputer(firstWindow, other.Id);
+            Require(await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"", "Switching back reloaded the second draft.");
+            await owner.SwitchComputer(firstWindow, first.Id);
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
             var secondFirst = Windows().Single(x => x != firstWindow && x.RegistrationId == first.Id); var secondView = await Ready(secondFirst);
             Require(await secondView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Same connection lost sign-in storage.");
