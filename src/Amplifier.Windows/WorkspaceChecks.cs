@@ -51,11 +51,12 @@ internal static class WorkspaceChecks
         var first = new Registration(Guid.NewGuid().ToString("N"), origin, "First account");
         var other = new Registration(Guid.NewGuid().ToString("N"), origin, "Other account");
         ClientController? owner = null;
+        var local = new SyntheticInstalledService();
         Exception? failure = null;
         var cleaned = false;
         try
         {
-            owner = new ClientController(state);
+            owner = new ClientController(state, localService: local);
             Require(owner.Preferences.HideTempo, "New user Tempo must be hidden.");
             owner.Preferences.Services.AddRange([first, other]); owner.Preferences.PreferredId = first.Id; owner.Save();
             owner.OpenDefault(); await Until(() => Windows().Length == 1);
@@ -84,6 +85,23 @@ internal static class WorkspaceChecks
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 4);
             var reopened = await Ready(Windows().Last());
             Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
+            Require(local.Observations == 0 && local.Changes == 0, "Loopback web registrations inferred local service ownership.");
+            var managed = new Registration(Guid.NewGuid().ToString("N"), "https://localhost:8443", "Managed fixture");
+            owner.Preferences.Services.Add(managed);
+            owner.Preferences.LocalInstallation = new(managed.Id, "AmplifierUnified-0123456789abcdef", @"C:\Owned-fixture", @"C:\Owned-fixture\bin\amplifier-unified.exe", @"C:\Owned-fixture\app", managed.Address);
+            owner.Save();
+            Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
+            Require(local.Changes == 1 && owner.Preferences.LocalInstallation.PendingAction == null, "Start did not settle from observed health.");
+            var asked = false;
+            Require(!await owner.PrepareQuit(() => { asked = true; return false; }) && asked && local.Changes == 1, "Quit ignored the person's choice.");
+            Require(await owner.PrepareQuit(() => true) && local.Changes == 2, "Confirmed Quit did not use normal service stop.");
+            local.LoseNextReply = true;
+            Require(!await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation.PendingAction == "start", "Uncertain start was not retained.");
+            Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Uncertain start replayed.");
+            owner.Dispose(); owner = new ClientController(state, localService: local);
+            Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Reload replayed an uncertain local operation.");
+            local.State = "running";
+            Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == null, "Canonical health did not settle the previous start.");
         }
         catch (Exception error) { failure = error; }
         finally
@@ -98,11 +116,32 @@ internal static class WorkspaceChecks
             File.WriteAllText(Path.Combine(resultDirectory, "workspace.json"), JsonSerializer.Serialize(new {
                 passed = failure == null && cleaned, realWebView2 = true, serverStopped = true, windowsClosed = Windows().Length == 0,
                 privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
-                scope = "Synthetic loopback workspace/session/activation; no installer, live account or local service acceptance"
+                syntheticLocalLifecycle = failure == null,
+                scope = "Real WebView2 and loopback pages; simulated local owner for consent/uncertainty. No live installation, account or managed service acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         if (failure != null) throw failure;
         Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
+    }
+    private sealed class SyntheticInstalledService : IInstalledLocalService
+    {
+        public int Observations, Changes;
+        public string State = "stopped";
+        public bool LoseNextReply;
+        public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
+        public Task<LocalServiceObservation> Observe(InstalledService installation, LocalInstallation? expected = null)
+        {
+            Observations++;
+            if (expected == null || installation.Root != expected.Root || installation.Launcher != expected.Launcher) throw new InvalidDataException("Local fixture binding changed.");
+            return Task.FromResult(new LocalServiceObservation(expected.Home, expected.Origin, State, State == "running"));
+        }
+        public Task Change(LocalInstallation installation, string action)
+        {
+            Changes++;
+            if (installation.PendingAction != action) throw new InvalidDataException("Service intent must be saved before an effect.");
+            if (LoseNextReply) { LoseNextReply = false; throw new IOException("Synthetic uncertain result."); }
+            State = action == "start" ? "running" : "stopped"; return Task.CompletedTask;
+        }
     }
     private static async Task Serve(TcpListener listener, CancellationToken stop)
     {

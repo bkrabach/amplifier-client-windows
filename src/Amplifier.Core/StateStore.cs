@@ -9,6 +9,7 @@ public sealed class Preferences
     public string ClientId { get; set; } = Guid.NewGuid().ToString("N");
     public List<Registration> Services { get; set; } = [];
     public string? PreferredId { get; set; }
+    public LocalInstallation? LocalInstallation { get; set; }
     public string Shape { get; set; } = "relay";
     public string Finish { get; set; } = "clear";
     public string Palette { get; set; } = "blue";

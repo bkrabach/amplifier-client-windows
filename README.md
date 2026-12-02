@@ -5,15 +5,20 @@ Open one or more computers in separate windows, each with its own sign-in. The
 workspace uses the web client served by that computer; it contains no second
 agent runtime.
 
-This is an **unsigned development preview**. Signed installation, local-service
-lifecycle and physical Windows acceptance are still required before consumer release.
+This is an **unsigned development preview**. Signed installation and physical Windows acceptance are still required before
+consumer release.
 
 ## Try the workspace
 
 Open `Amplifier.exe`, add the computer's Amplifier address, then sign in normally.
 Use **Computers** to open another computer without replacing your current window.
 **Amplifier → New window** opens another window on the same computer. Closing a
-window leaves the tray app running; use **Quit Amplifier** to exit the preview.
+window leaves the app running; use **Quit Amplifier** to exit.
+
+If Amplifier is already installed locally, choose **Settings → Computers → Use this
+PC** once. The app then starts that service when needed and asks before stopping it
+on Quit. Remote computers keep running. Existing sign-in startup preferences stay
+with the installed service.
 
 Tempo starts hidden for new users. Enable its connection from **Settings → Computers
 → More → Enable Tempo**, then choose **Show Tempo** in the tray menu. Existing

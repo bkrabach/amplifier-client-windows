@@ -54,6 +54,8 @@ jobs:
           if ($process.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace-failure.txt"; throw 'Workspace checks failed' }
           Copy-Item "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace.json" .artifacts/workspace-checks.json
           Get-Content .artifacts/workspace-checks.json
+      - name: Windows ARM64 compile only
+        run: dotnet build src/Amplifier.Windows/Amplifier.Windows.csproj -c Release -r win-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-windows-preview-x64

@@ -17,6 +17,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
 {
     private readonly List<WorkspaceWindow> windows = new();
     private readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new();
+    public bool HasWindow(string registrationId) => windows.Any(x => x.RegistrationId == registrationId);
     public Task<CoreWebView2Environment> Environment(Registration registration)
     {
         var key = WorkspacePolicy.SessionKey(registration);

@@ -55,6 +55,45 @@ internal static class WorkspaceChecks
             Assert(!JsonSerializer.Deserialize<Preferences>("{\"hideTempo\":false}", Json.Options)!.HideTempo);
             Assert(JsonSerializer.Deserialize<Preferences>("{\"hideTempo\":true}", Json.Options)!.HideTempo);
         });
+        var installation = new LocalInstallation(first.Id, "AmplifierUnified-0123456789abcdef", @"C:\Amplifier", @"C:\Amplifier\bin\amplifier-unified.exe", @"C:\Amplifier\app", "https://localhost:8000");
+        JsonElement Observation(string root, string launcher, string home, string origin, string state, bool ready, bool registered = true)
+            => JsonSerializer.SerializeToElement(new { schemaVersion = 1, ok = ready, root, launcher, home,
+                network = new { origin }, service = new { registered, ready, health = new { service = state, ok = ready } } });
+        Check("local service observation is bound to the installer identity and authenticated health", () =>
+        {
+            var observation = Observation(installation.Root, installation.Launcher, installation.Home, installation.Origin, "running", true);
+            var parsed = LocalServiceObservation.Read(observation, installation.Root, installation.Launcher, installation.Home, installation.Origin);
+            Assert(parsed.Ready && parsed.State == "running");
+            foreach (var changed in new[] {
+                Observation(@"C:\Another", installation.Launcher, installation.Home, installation.Origin, "running", true),
+                Observation(installation.Root, @"C:\Another\launcher.exe", installation.Home, installation.Origin, "running", true),
+                Observation(installation.Root, installation.Launcher, @"C:\OtherData", installation.Origin, "running", true),
+                Observation(installation.Root, installation.Launcher, installation.Home, "https://other.example", "running", true),
+                Observation(installation.Root, installation.Launcher, installation.Home, "http://localhost:8000", "running", true),
+                Observation(installation.Root, installation.Launcher, installation.Home, installation.Origin, "stopped", true),
+                Observation(installation.Root, installation.Launcher, installation.Home, installation.Origin, "running", true, false) })
+            {
+                var refused = false;
+                try { LocalServiceObservation.Read(changed, installation.Root, installation.Launcher, installation.Home, installation.Origin); }
+                catch (InvalidDataException) { refused = true; }
+                Assert(refused);
+            }
+        });
+        Check("uncertain local operations survive reload and cannot replay on the wrong observation", () =>
+        {
+            var pending = LocalServiceIntent.Begin(installation, "stop");
+            var saved = JsonSerializer.Deserialize<LocalInstallation>(JsonSerializer.Serialize(pending, Json.Options), Json.Options)!;
+            Assert(saved == pending);
+            Reject(() => LocalServiceIntent.Begin(saved, "stop")); Reject(() => LocalServiceIntent.Begin(saved, "start"));
+            Reject(() => LocalServiceIntent.Reconcile(saved, new(@"C:\Other", installation.Origin, "stopped", false)));
+            Reject(() => LocalServiceIntent.Reconcile(saved, new(installation.Home, "https://other.example", "stopped", false)));
+            Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "running", true)) == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "unknown", false)) == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "stopped", false)).PendingAction == null);
+            var starting = LocalServiceIntent.Begin(installation, "start");
+            Assert(LocalServiceIntent.Reconcile(starting, new(installation.Home, installation.Origin, "running", false)) == starting);
+            Assert(LocalServiceIntent.Reconcile(starting, new(installation.Home, installation.Origin, "running", true)).PendingAction == null);
+        });
         return count;
     }
 }

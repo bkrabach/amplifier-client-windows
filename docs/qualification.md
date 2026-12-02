@@ -79,7 +79,10 @@ reuse, current-user named-pipe activation and owned profile cleanup. It never us
 saved computer credentials or operates a service. The ordinary Windows build job
 retains its finite result; this is distinct from physical sign-in/installer evidence.
 Core checks also cover exact removed-target refusal, URI/scheme boundaries, session
-binding, activation parsing, and new-user-only Tempo defaults.
+binding, activation parsing, new-user-only Tempo defaults, exact installed-owner
+observation and uncertain start/stop retention. The native check uses a simulated
+service command owner for consent, saved intent, no replay after reload, and
+remote-only isolation. It does not qualify a real Windows service installation.
 
 The Mac context-menu equivalent is independently qualified and released by its
 canonical repository; no Windows result is represented as Mac acceptance.

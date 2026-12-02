@@ -77,6 +77,12 @@ internal sealed class SettingsWindow : Window
         tabs.Items.Add(new TabItem { Header = "Tempo", Content = tempo });
 
         var connection = new StackPanel { Margin = new Thickness(22) };
+        if (!owner.Preview && owner.Preferences.LocalInstallation == null)
+        {
+            var usePC = new Button { Content = "Use this PC", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 0, 18) };
+            usePC.Click += async (_, _) => { usePC.IsEnabled = false; try { await owner.UseThisPC(); if (owner.Preferences.LocalInstallation != null) usePC.Visibility = Visibility.Collapsed; } catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); } finally { usePC.IsEnabled = true; } };
+            connection.Children.Add(usePC);
+        }
         connection.Children.Add(new TextBlock { Text = "Your computers", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });connection.Children.Add(serviceList);
         connection.Children.Add(new TextBlock { Text = "Add a computer", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
         connection.Children.Add(new Label { Content = "Amplifier address", Target = address });connection.Children.Add(address);
@@ -91,7 +97,7 @@ internal sealed class SettingsWindow : Window
         connect.Click += (_, _) => Act(() => { owner.AddComputer(new Endpoint(address.Text), name.Text); address.Clear(); name.Clear(); });
         tabs.Items.Insert(0, new TabItem { Header = "Computers", Content = new ScrollViewer { Content = connection } });
 
-        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier · development preview\n\nOpen your computers in separate windows. Each computer has its own sign-in. Enable Tempo for optional desktop notices.\n\nThis preview connects to existing Amplifier services. Local service installation and lifecycle, signed delivery, notifications and physical-device acceptance are not yet qualified." };
+        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier · development preview\n\nOpen your computers in separate windows. Each computer has its own sign-in. Enable Tempo for optional desktop notices.\n\nThis preview connects to existing Amplifier services. Use this PC connects to its existing installed service. Signed integrated installation, notifications and physical-device acceptance are not yet qualified." };
         tabs.Items.Add(new TabItem { Header = "About", Content = about });
         owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;foreach (var art in previews) art.Dispose(); };
         LoadPreviews();UpdateServices();tabs.SelectedIndex = 0;

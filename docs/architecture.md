@@ -84,10 +84,31 @@ No activation replays a message, changes a preferred computer or starts a host.
 The Microsoft Edge WebView2 Evergreen runtime is separate from the browser. The
 client pins its SDK package; a missing runtime offers Microsoft's normal download.
 The eventual installer must satisfy this prerequisite through its ordinary owner.
-Stable installation binding and local start/quit/start-at-sign-in require the
-canonical installed launcher. Until that integration is qualified, this preview
-connects to existing hosts and Quit closes only the native app. It does not infer
-ownership from localhost or invoke Task Scheduler directly.
+`InstalledLocalService` discovers the existing current-user Windows uninstall
+record, named `AmplifierUnified-<identity>` and owned by `windows_consumer_shell`.
+It accepts that owner's exact product name and InstallLocation, then calls only
+`<root>/bin/amplifier-unified.exe --consumer-setup-observe`. The installed command
+validates the private payload, service registration and authenticated health. Its
+root/launcher, home and HTTPS origin must match the saved binding on later reads.
+No path from a web server or companion observation becomes an executable.
+
+In this separate preview, Use this PC asks once before saving the local binding
+in the existing Preferences registry. Only that binding permits normal `service
+start --json` and `service stop --json` calls, with argument arrays and no shell.
+Opening an existing workspace does not rescan the installation or reload the page.
+Quit confirms before stopping a running service because the current observation
+does not report active work. Close never stops it; remote registrations never
+claim ownership even on loopback. Existing scheduled sign-in choices are not
+rewritten. The integrated installer must enable startup for new local installs
+and supply the initial registration through this same owner.
+
+A pending start/stop is saved before invocation and retained when completion is
+uncertain. Reopening checks the exact owner's state rather than replaying it.
+Only authenticated ready health settles Start; the canonical stopped state settles
+Stop. A refusal before process creation clears only that unissued intent. A timeout
+never kills the service or launcher tree. This is client correlation, not a second
+service controller, updater or task registration owner. Actual installed-service
+and signed consumer qualification remain separate from simulated lifecycle tests.
 
 ### Shared display receipts
 

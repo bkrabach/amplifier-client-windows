@@ -21,6 +21,6 @@ remain independent. Lifecycle operations belong to the installed service owner,
 not the browser, chat pairing, a URL, or another controller.
 
 The current source implements the workspace, registration, activation and existing
-Tempo/DPAPI/uncertain-reply behavior. Installer-owned local binding, managed-service
-Quit/startup, signed delivery and actual hardware acceptance remain named delivery
-work until qualified. The preview's Quit currently closes only the client.
+Tempo/DPAPI/uncertain-reply behavior. The explicit Use this PC connection consumes the existing installer record and
+normal service commands. Signed integrated installation, automatic first-run
+registration and actual hardware acceptance remain delivery work until qualified.
