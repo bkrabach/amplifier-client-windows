@@ -190,7 +190,30 @@ internal static class WorkspaceChecks
             local.State = "running";
             Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == null, "Canonical health did not settle the previous start.");
         }
-        catch (Exception error) { failure = error; }
+        catch (Exception error)
+        {
+            failure = error;
+            // These windows contain only this check's disposable loopback document.
+            // Retain geometry and its bounded presentation message, never page content.
+            var window = Windows().FirstOrDefault();
+            if (window != null)
+            {
+                var view = Descendant<WorkspaceBrowser>(window);
+                var handle = new WindowInteropHelper(window).Handle;
+                var captionResult = DwmGetWindowAttribute(handle, 5, out var buttons, Marshal.SizeOf<NativeRect>());
+                var measured = GetWindowRect(handle, out var outer);
+                string? page = null;
+                if (view?.CoreWebView2 != null)
+                    try { page = await view.CoreWebView2.ExecuteScriptAsync("JSON.stringify({state:window.amplifierWindow?.getState?.(),lastLayout:window.lastHeaderLayout,width:innerWidth,height:innerHeight})"); }
+                    catch (Exception diagnosis) { page = diagnosis.GetType().Name; }
+                File.WriteAllText(Path.Combine(resultDirectory, "workspace-presentation.txt"), JsonSerializer.Serialize(new {
+                    integrated = window.IntegratedHeader, window.IsVisible, window.WindowState,
+                    captionResult, buttons = new { buttons.Left, buttons.Top, buttons.Right, buttons.Bottom },
+                    measured, outer = new { outer.Left, outer.Top, outer.Right, outer.Bottom },
+                    view = view == null ? null : new { view.ActualWidth, view.ActualHeight, view.IsLoaded, view.ZoomFactor }, page
+                }, new JsonSerializerOptions { WriteIndented = true }));
+            }
+        }
         finally
         {
             owner?.Dispose(); stop.Cancel(); server.Stop(); await serving;
@@ -266,8 +289,9 @@ internal static class WorkspaceChecks
                           const r = state.rect;
                           const dragRegions = state.visible && r ? [{x:r.x + 180/state.scale,y:r.y,
                             width:Math.max(1,r.width - 180/state.scale),height:r.height}] : [];
-                          adapter.postMessage({version:1,type:'layout',revision:state.revision,
-                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A'});
+                          window.lastHeaderLayout = {version:1,type:'layout',revision:state.revision,
+                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A'};
+                          adapter.postMessage(window.lastHeaderLayout);
                         }
                         addEventListener('amplifier-window-changed', header); header();
                         </script></body></html>
