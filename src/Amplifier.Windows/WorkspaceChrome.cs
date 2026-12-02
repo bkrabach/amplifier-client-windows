@@ -60,7 +60,7 @@ internal sealed class WorkspaceChrome : IDisposable
 
     public void Accept(WindowPresentationMessage layout, double zoom, bool overlay)
     {
-        if (!layout.CurrentViewport) { dragRegions = Array.Empty<WindowRect>(); return; }
+        if (!layout.CurrentViewport) { AwaitLayout(); return; }
         dragRegions = layout.DragRegions; scale = zoom;
         if (layout.Background is { } rgb)
         {
@@ -82,6 +82,7 @@ internal sealed class WorkspaceChrome : IDisposable
         source?.RemoveHook(HitTest); source?.AddHook(HitTest);
         Changed?.Invoke();
     }
+    public void AwaitLayout() => dragRegions = Array.Empty<WindowRect>();
     public void Reset()
     {
         dragRegions = Array.Empty<WindowRect>();

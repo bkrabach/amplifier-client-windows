@@ -94,7 +94,14 @@ internal static class WorkspaceChecks
             firstView.ZoomFactor = 2;
             await Until(() => firstWindow.IntegratedHeader);
             await UntilScript(firstView, "window.amplifierWindow.getState().scale", "2");
+            await Until(() => Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(220, 15))) == 2);
+            Require(Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(60, 15))) == 1,
+                "Zoom moved the web controls into the native drag area.");
             firstView.ZoomFactor = 1;
+            await UntilScript(firstView, "window.amplifierWindow.getState().scale", "1");
+            firstWindow.Width -= 80; firstWindow.Height -= 40;
+            await Until(() => firstWindow.IntegratedHeader
+                && Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(220, 15))) == 2);
             firstWindow.ToggleFullScreen();
             await Until(() => !firstWindow.IntegratedHeader);
             await UntilScript(firstView, "window.amplifierWindow.getState().visible", "false");

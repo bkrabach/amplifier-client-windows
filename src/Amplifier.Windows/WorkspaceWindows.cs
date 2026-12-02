@@ -135,6 +135,7 @@ internal sealed class WorkspaceWindow : Window
     internal bool IsCurrent(WorkspaceView view) => !closed && current == view;
     internal void AcceptPresentation(WorkspaceView view, WindowPresentationMessage layout, bool overlay)
     { if (IsCurrent(view)) chrome.Accept(layout, view.Zoom, overlay); }
+    internal void AwaitPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.AwaitLayout(); }
     internal void ResetPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.Reset(); }
     public void Present(Registration registration, Uri? destination = null)
     {
@@ -205,6 +206,8 @@ internal sealed class WorkspaceView : IDisposable
     private long revision;
     private string? lastPresentation;
     private WindowRect? titleArea;
+    private double presentationZoom;
+    private Size presentationSize;
     private string computerName;
     public double Zoom => web.ZoomFactor;
     public Registration Registration { get; }
@@ -327,6 +330,7 @@ internal sealed class WorkspaceView : IDisposable
             computerName = computerName.Length <= 160 ? computerName : computerName[..160], width = web.ActualWidth / Zoom, height = web.ActualHeight / Zoom });
         if (shape == lastPresentation) return;
         lastPresentation = shape; var currentRevision = ++revision;
+        presentationZoom = Zoom; presentationSize = new(web.ActualWidth, web.ActualHeight);
         var state = JsonSerializer.Serialize(new { version = 1, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
             scale = Zoom, computerName = computerName.Length <= 160 ? computerName : computerName[..160] });
         var origin = JsonSerializer.Serialize(endpoint.ToString());
@@ -350,7 +354,15 @@ internal sealed class WorkspaceView : IDisposable
     {
         if (disposed || !documentReady || !window.IsCurrent(this) || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source)
             || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside
-            || web.CoreWebView2?.Source != args.Source) return;
+            || web.CoreWebView2?.Source != args.Source || lastPresentation == null) return;
+        // Chromium can emit its resize before the native zoom/size notification
+        // republishes the safe area. Never combine that new viewport with the
+        // previous state's geometry, or revoke a valid document for the race.
+        if (presentationZoom != Zoom || presentationSize != new Size(web.ActualWidth, web.ActualHeight)
+            || titleArea != window.TitleArea(this))
+        {
+            window.AwaitPresentation(this); RefreshPresentation(); return;
+        }
         var json = args.WebMessageAsJson;
         // A valid previous layout can already be queued during resize/navigation.
         // It is stale, not a new request to reset the current window's chrome.
