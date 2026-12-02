@@ -62,6 +62,22 @@ A successful native off-screen test does not qualify user focus, accessibility,
 notifications, pairing, browser reuse or signed installation. ARM64 requires its
 own actual runtime qualification even though a publish target is available.
 
+## Retain an ARM64 build for installer composition
+
+Dispatch the existing **Windows client** workflow on the exact accepted source
+with `runtime: win-arm64`. It runs `scripts/build.ps1 -Runtime win-arm64` on
+the ordinary Windows x64 runner and retains `unsigned-windows-preview-arm64`:
+the self-contained native ZIP, `client-manifest.json`, and the verified Microsoft
+WebView2 prerequisite with `webview2-manifest.json`. The existing builder also
+runs the platform-independent core checks. It executes no ARM64 binary and
+claims no ARM64 rendering, installation or hardware acceptance.
+
+Ordinary pushes, pull requests and the default `win-x64` dispatch retain the
+existing x64 build and native checks. Runtime-specific concurrency keeps the
+ARM64 producer independent of those checks. Installer composition consumes the
+original artifact and source manifests without relabeling them; ARM64 runtime
+and installed qualification remain separate.
+
 ## Notification parity follow-up
 
 Core checks cover stable Mac-compatible attention tiers, pinned notices outside

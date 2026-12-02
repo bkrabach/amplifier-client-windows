@@ -4,14 +4,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      runtime:
+        description: Native artifact to retain (ARM64 is build-only)
+        type: choice
+        default: win-x64
+        options: [win-x64, win-arm64]
 permissions:
   contents: read
 concurrency:
-  group: windows-client-${{ github.workflow }}-${{ github.ref }}
+  group: windows-client-${{ github.workflow }}-${{ github.ref }}-${{ inputs.runtime || 'win-x64' }}
   cancel-in-progress: true
 jobs:
   core:
     name: Core contracts
+    if: github.event_name != 'workflow_dispatch' || inputs.runtime != 'win-arm64'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -21,6 +28,7 @@ jobs:
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
   windows:
     name: Windows build and rendering
+    if: github.event_name != 'workflow_dispatch' || inputs.runtime != 'win-arm64'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -85,3 +93,27 @@ jobs:
           name: workspace-failure
           path: ~/AppData/Local/Microsoft/Amplifier for Windows Preview/native-checks/workspace*.txt
           retention-days: 7
+  arm64:
+    name: Windows ARM64 artifact (build only)
+    if: github.event_name == 'workflow_dispatch' && inputs.runtime == 'win-arm64'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Publish ARM64 with the ordinary builder
+        shell: pwsh
+        run: ./scripts/build.ps1 -Runtime win-arm64
+      - name: Package unsigned ARM64 build
+        shell: pwsh
+        run: Compress-Archive -Path .artifacts/preview-win-arm64/* -DestinationPath .artifacts/selection-win-arm64/amplifier-windows-preview-arm64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-windows-preview-arm64
+          path: .artifacts/selection-win-arm64/
+          retention-days: 7
+          if-no-files-found: error
