@@ -112,6 +112,9 @@ Stop. A refusal before process creation clears only that unissued intent. A time
 never kills the service or launcher tree. This is client correlation, not a second
 service controller, updater or task registration owner. Actual installed-service
 and signed consumer qualification remain separate from simulated lifecycle tests.
+If service state cannot be confirmed, Quit offers an explicit app-only exit with
+the remaining service outcome stated. It retains the pending intent and checks it
+on the next launch; closing the client never manufactures a successful service stop.
 
 ### Shared display receipts
 

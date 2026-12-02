@@ -254,7 +254,13 @@ internal sealed class ClientController : IDisposable
                 "Quit Amplifier", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes))
                 Application.Current.Shutdown();
         }
-        catch (Exception error) { LocalServiceMessage = error.Message; MessageBox.Show(error.Message + "\n\nAmplifier remains open.", "Amplifier"); }
+        catch (Exception error)
+        {
+            LocalServiceMessage = error.Message;
+            if (MessageBox.Show("Amplifier couldn't confirm its local service stopped.\n\nQuit the app anyway? The service may keep running. Its status will be checked next time.",
+                "Quit Amplifier", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+                Application.Current.Shutdown();
+        }
     }
     public void Dismiss(NoticeRow row)
     {
