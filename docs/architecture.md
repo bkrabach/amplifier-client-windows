@@ -85,8 +85,10 @@ The launching process grants foreground permission only to that pipe's server PI
 No activation replays a message, changes a preferred computer or starts a host.
 
 The Microsoft Edge WebView2 Evergreen runtime is separate from the browser. The
-client pins its SDK package; a missing runtime offers Microsoft's normal download.
-The eventual installer must satisfy this prerequisite through its ordinary owner.
+client pins its SDK package. The build selects Microsoft's official bootstrapper,
+checks its Authenticode signature and retains its exact digest and publisher.
+The integrated installer must use those verified bytes if `--webview2-status`
+reports that the runtime is absent; a compile does not qualify installation.
 `InstalledLocalService` discovers the existing current-user Windows uninstall
 record, named `AmplifierUnified-<identity>` and owned by `windows_consumer_shell`.
 It accepts that owner's exact product name and InstallLocation, then calls only
@@ -102,8 +104,15 @@ Opening an existing workspace does not rescan the installation or reload the pag
 Quit confirms before stopping a running service because the current observation
 does not report active work. Close never stops it; remote registrations never
 claim ownership even on loopback. Existing scheduled sign-in choices are not
-rewritten. The integrated installer must enable startup for new local installs
-and supply the initial registration through this same owner.
+rewritten. Setup uses `--register-setup-result` with its completed result file, or
+`--register-installation` with its exact existing Apps-list key. The result only
+selects a record: the app rechecks the installed owner before saving it. An already
+running app accepts this through its existing per-user/session pipe and confirms
+only after saving. Repeated setup preserves the selected computer, name,
+credentials and pending start/stop intent. Registration opens no workspace or
+service; a separate ordinary launch may do so. `--background` observes status and
+shows the tray without starting a deliberately stopped service. Sign-in policy
+remains with the installed service owner; no second task or startup list is used.
 
 A pending start/stop is saved before invocation and retained when completion is
 uncertain. Reopening checks the exact owner's state rather than replaying it.

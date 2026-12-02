@@ -82,7 +82,10 @@ Core checks also cover exact removed-target refusal, URI/scheme boundaries, sess
 binding, activation parsing, new-user-only Tempo defaults, exact installed-owner
 observation and uncertain start/stop retention. The native check uses a simulated
 service command owner for consent, saved intent, no replay after reload, and
-remote-only isolation. It does not qualify a real Windows service installation.
+remote-only isolation. Installer cases exercise acknowledgment after save, repeated
+registration, changed-installation refusal, preference and uncertain-operation
+preservation, and background launch leaving a stopped service stopped. These
+remain simulated service checks, not real Windows installation qualification.
 
 The Mac context-menu equivalent is independently qualified and released by its
 canonical repository; no Windows result is represented as Mac acceptance.

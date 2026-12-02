@@ -20,7 +20,9 @@ managed local service, with a meaningful choice if work is active. Remote servic
 remain independent. Lifecycle operations belong to the installed service owner,
 not the browser, chat pairing, a URL, or another controller.
 
-The current source implements the workspace, registration, activation and existing
-Tempo/DPAPI/uncertain-reply behavior. The explicit Use this PC connection consumes the existing installer record and
-normal service commands. Signed integrated installation, automatic first-run
-registration and actual hardware acceptance remain delivery work until qualified.
+The workspace, installer registration and manual Use this PC connection all use
+the existing installer record and normal service commands. Setup can register its
+exact completed installation without another confirmation; existing preferences
+and uncertain operations are preserved. Background launch observes the service
+without starting it. Integrated delivery and actual hardware acceptance remain
+unqualified until tested with the selected installer.

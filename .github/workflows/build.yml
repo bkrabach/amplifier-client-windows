@@ -45,7 +45,9 @@ jobs:
           Get-Content $receipt
       - name: Package unsigned development build
         shell: pwsh
-        run: Compress-Archive -Path .artifacts/preview-win-x64/* -DestinationPath .artifacts/amplifier-windows-preview-x64.zip
+        run: |
+          ./scripts/native-manifest.ps1 -Runtime win-x64 -ClientDirectory .artifacts/preview-win-x64 -OutputDirectory .artifacts
+          Compress-Archive -Path .artifacts/preview-win-x64/* -DestinationPath .artifacts/amplifier-windows-preview-x64.zip
       - name: Native workspace, isolated sessions and activation
         shell: pwsh
         run: |
@@ -63,6 +65,9 @@ jobs:
             .artifacts/amplifier-windows-preview-x64.zip
             .artifacts/native-checks.json
             .artifacts/workspace-checks.json
+            .artifacts/client-manifest.json
+            .artifacts/webview2-manifest.json
+            .artifacts/MicrosoftEdgeWebview2Setup.exe
           retention-days: 7
           if-no-files-found: error
       - name: Retain failed workspace evidence

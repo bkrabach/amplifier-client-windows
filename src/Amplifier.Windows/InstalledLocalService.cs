@@ -27,6 +27,18 @@ internal sealed class InstalledLocalService : IInstalledLocalService
 {
     private const string RegistryRoot = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     private static readonly Regex ProductKey = new(@"\AAmplifierUnified-[0-9a-f]{16}\z", RegexOptions.CultureInvariant);
+    public ClientActivation SetupActivation(string[] args)
+    {
+        if (args.Length != 2 || !Path.IsPathFullyQualified(args[1]) || args[1].StartsWith(@"\\", StringComparison.Ordinal))
+            throw new ArgumentException("Choose the result returned by Amplifier Setup.");
+        using var file = new FileStream(args[1], FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length > 128 * 1024) throw new InvalidDataException("The setup result is too large.");
+        using var document = JsonDocument.Parse(file);
+        var root = InstallerResult.Root(document.RootElement);
+        var selected = Discover().SingleOrDefault(x => StringComparer.OrdinalIgnoreCase.Equals(x.Root, root))
+            ?? throw new InvalidDataException("The completed setup does not match an installed Amplifier entry.");
+        return ClientActivation.Parse(["--register-installation", selected.RegistryKey]);
+    }
     public IReadOnlyList<InstalledService> Discover()
     {
         using var installed = Registry.CurrentUser.OpenSubKey(RegistryRoot);

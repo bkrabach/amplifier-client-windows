@@ -1,8 +1,10 @@
 using Amplifier.Core;
+using Microsoft.Web.WebView2.Core;
 using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 
 namespace Amplifier.Windows;
@@ -15,6 +17,12 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.SequenceEqual(new[] { "--webview2-status" }))
+        {
+            try { Shutdown(string.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0); }
+            catch (WebView2RuntimeNotFoundException) { Shutdown(1); }
+            return;
+        }
         if (e.Args.SequenceEqual(new[] { "--workspace-self-test" }))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
@@ -37,9 +45,11 @@ public partial class App : Application
             return;
         }
         var preview = e.Args.Contains("--preview", StringComparer.Ordinal);
+        var registrationRequest = e.Args.FirstOrDefault() is "--register-installation" or "--register-setup-result";
         try
         {
-            var activation = WorkspaceActivation.Parse(e.Args);
+            var activation = e.Args.FirstOrDefault() == "--register-setup-result"
+                ? new InstalledLocalService().SetupActivation(e.Args) : ClientActivation.Parse(e.Args);
             var pipeName = ActivationPipe.Name(preview);
             singleton = new Mutex(true, "Local\\" + pipeName, out var first);
             if (!first) { await ActivationPipe.Forward(pipeName, activation); Shutdown(); return; }
@@ -52,14 +62,22 @@ public partial class App : Application
                 controller.Preferences.Finish = "dark";
                 controller.Save();
             }
-            controller.Start();
-            activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => controller.Activate(command)).Task);
-            controller.Activate(activation);
+            var presenting = false;
+            async Task Activate(ClientActivation command)
+            {
+                if (command.InstallationKey == null && !presenting) { presenting = true; controller.Start(); }
+                await controller.ActivateNative(command);
+            }
+            activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => Activate(command)).Task.Unwrap());
+            await Activate(activation);
+            // A normal open arriving while setup checks its owner keeps the app alive.
+            if (registrationRequest && !presenting) Shutdown();
         }
         catch (Exception error)
         {
-            MessageBox.Show("Amplifier could not open its saved state. Existing files have been preserved.\n\n" + error.Message,
-                "Amplifier", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!registrationRequest)
+                MessageBox.Show("Amplifier could not open its saved state. Existing files have been preserved.\n\n" + error.Message,
+                    "Amplifier", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

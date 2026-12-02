@@ -85,11 +85,11 @@ internal static class WorkspaceChecks
             var chat = Windows().Single(x => x.Destination.Query.Contains("exact%26chat", StringComparison.Ordinal)); await Ready(chat);
             owner.Activate(new(first.Id, "exact&chat")); Require(Windows().Length == 4, "Exact chat opening duplicated the existing window.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Targeted navigation replaced the first draft.");
-            WorkspaceActivation? received = null;
+            ClientActivation? received = null;
             var pipeName = ActivationPipe.Name(preview: true) + ".Check." + Guid.NewGuid().ToString("N");
             using (var pipe = new ActivationPipe(pipeName, command => { received = command; return Task.CompletedTask; }))
             {
-                var intent = new WorkspaceActivation(first.Id, "exact&chat");
+                var intent = new ClientActivation(new(first.Id, "exact&chat"));
                 await ActivationPipe.Forward(pipeName, intent); Require(received == intent, "Second-launch destination changed.");
             }
             firstWindow.Close(); Require(Windows().Length == 3, "Closing one workspace affected another.");
@@ -97,17 +97,48 @@ internal static class WorkspaceChecks
             var reopened = await Ready(Windows().Last());
             Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
             Require(local.Observations == 0 && local.Changes == 0, "Loopback web registrations inferred local service ownership.");
-            var managed = new Registration(Guid.NewGuid().ToString("N"), "https://localhost:8443", "Managed fixture");
-            owner.Preferences.Services.Add(managed);
-            owner.Preferences.LocalInstallation = new(managed.Id, "AmplifierUnified-0123456789abcdef", @"C:\Owned-fixture", @"C:\Owned-fixture\bin\amplifier-unified.exe", @"C:\Owned-fixture\app", managed.Address);
-            owner.Save();
+            local.Available = true;
+            var beforeCount = owner.Preferences.Services.Count;
+            var preferred = owner.Preferences.PreferredId;
+            var setup = ClientActivation.Parse(["--register-installation", "AmplifierUnified-0123456789abcdef"]);
+            var acceptSetup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var setupReceived = false;
+            using (var pipe = new ActivationPipe(pipeName + ".Setup", async command => {
+                setupReceived = true;
+                await acceptSetup.Task;
+                await owner.ActivateNative(command);
+            }))
+            {
+                var registering = ActivationPipe.Forward(pipeName + ".Setup", setup);
+                await Until(() => setupReceived);
+                Require(!registering.IsCompleted, "Setup acknowledged registration before the saved result.");
+                acceptSetup.SetResult();
+                await registering;
+            }
+            var managed = owner.Preferences.LocalInstallation!;
+            Require(owner.Preferences.Services.Count == beforeCount + 1 && owner.Preferences.PreferredId == preferred
+                && managed.Root == @"C:\Owned-fixture" && local.Changes == 0, "Setup changed preferences or started a service during registration.");
+            await owner.ActivateNative(setup);
+            Require(owner.Preferences.Services.Count == beforeCount + 1 && owner.Preferences.LocalInstallation == managed, "Repeated setup duplicated or rewrote the installed registration.");
+            local.Root = @"C:\Different-fixture";
+            var refusedReplacement = false;
+            try { await owner.ActivateNative(setup); } catch (InvalidOperationException) { refusedReplacement = true; }
+            Require(refusedReplacement && owner.Preferences.LocalInstallation == managed && local.Changes == 0, "Setup retargeted an existing local binding.");
+            local.Root = managed.Root;
+            owner.Activate(new(Background: true));
+            await Until(() => owner.LocalServiceMessage != null);
+            Require(local.Changes == 0, "Background launch restarted a deliberately stopped service.");
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
-            Require(local.Changes == 1 && owner.Preferences.LocalInstallation.PendingAction == null, "Start did not settle from observed health.");
+            Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
             var asked = false;
             Require(!await owner.PrepareQuit(() => { asked = true; return false; }) && asked && local.Changes == 1, "Quit ignored the person's choice.");
             Require(await owner.PrepareQuit(() => true) && local.Changes == 2, "Confirmed Quit did not use normal service stop.");
             local.LoseNextReply = true;
-            Require(!await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation.PendingAction == "start", "Uncertain start was not retained.");
+            Require(!await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == "start", "Uncertain start was not retained.");
+            var uncertain = owner.Preferences.LocalInstallation;
+            await owner.ActivateNative(setup);
+            Require(owner.Preferences.LocalInstallation == uncertain && local.Changes == 3 && owner.Preferences.PreferredId == preferred,
+                "Repeated setup changed an uncertain operation or the preferred computer.");
             Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Uncertain start replayed.");
             owner.Dispose(); owner = new ClientController(state, localService: local);
             Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Reload replayed an uncertain local operation.");
@@ -137,14 +168,18 @@ internal static class WorkspaceChecks
     private sealed class SyntheticInstalledService : IInstalledLocalService
     {
         public int Observations, Changes;
+        public bool Available;
+        public string Root = @"C:\Owned-fixture";
         public string State = "stopped";
         public bool LoseNextReply;
-        public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
+        public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
+            ? [new("AmplifierUnified-0123456789abcdef", Root, Root + @"\bin\amplifier-unified.exe")]
+            : throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
         public Task<LocalServiceObservation> Observe(InstalledService installation, LocalInstallation? expected = null)
         {
             Observations++;
-            if (expected == null || installation.Root != expected.Root || installation.Launcher != expected.Launcher) throw new InvalidDataException("Local fixture binding changed.");
-            return Task.FromResult(new LocalServiceObservation(expected.Home, expected.Origin, State, State == "running"));
+            if (expected != null && (installation.Root != expected.Root || installation.Launcher != expected.Launcher)) throw new InvalidDataException("Local fixture binding changed.");
+            return Task.FromResult(new LocalServiceObservation(expected?.Home ?? @"C:\Owned-fixture\app", expected?.Origin ?? "https://localhost:8443", State, State == "running"));
         }
         public Task Change(LocalInstallation installation, string action)
         {

@@ -72,13 +72,14 @@ internal sealed class ClientController : IDisposable
         credentials = new CredentialStore(Path.Combine(directory, "credentials"));
         Outbox = new Outbox(Path.Combine(directory, "outbox.json"));
         _ = Outbox.Entries; // Validate recovery data before admitting any new input.
-        tray = new Forms.NotifyIcon { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "amplifier.ico")), Visible = true, Text = "Amplifier" };
+        tray = new Forms.NotifyIcon { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "amplifier.ico")), Text = "Amplifier" };
         tray.DoubleClick += (_, _) => OpenDefault();
         tempo = new TempoWindow(this);
         workspaces = new WorkspaceWindows(this, directory);
     }
     public void Start()
     {
+        tray.Visible = true;
         if (Preview)
         {
             Preferences.Services = [new Registration("11111111111111111111111111111111", "https://preview.example", "Preview", "synthetic")];
@@ -92,7 +93,6 @@ internal sealed class ClientController : IDisposable
         else foreach (var service in Preferences.Services) Connect(service);
         Refresh();
         if (!Preferences.HideTempo) tempo.Show();
-        if (!Preview && Preferences.LocalInstallation != null) localStartup = EnsureLocalRunning();
     }
     public void Save() => AtomicFile.Write(preferencePath, Preferences);
     public void PreferencesChanged() { Save();Refresh(); }
@@ -109,7 +109,7 @@ internal sealed class ClientController : IDisposable
     }
     public async void Activate(WorkspaceActivation activation)
     {
-        if (activation.Background) { if (Preferences.LocalInstallation != null) await (localStartup ??= EnsureLocalRunning()); return; }
+        if (activation.Background) { await CheckLocalStatus(); return; }
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
         try
         {
@@ -118,6 +118,52 @@ internal sealed class ClientController : IDisposable
             workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
+    }
+    internal async Task ActivateNative(ClientActivation activation)
+    {
+        if (activation.InstallationKey is not { } key) { Activate(activation.Workspace); return; }
+        await RegisterInstalled(key);
+        // Setup waits for registration, then separately offers the ordinary app launch.
+    }
+    private async Task CheckLocalStatus()
+    {
+        if (Preferences.LocalInstallation is not { } binding || localBusy) return;
+        localBusy = true;
+        try { var observed = await ObserveLocal(binding); LocalServiceMessage = observed.Ready ? null : "Amplifier on this PC is " + observed.State + "."; }
+        catch (Exception error) { LocalServiceMessage = error.Message; }
+        finally { localBusy = false; Refresh(); }
+    }
+    internal async Task<Registration> RegisterInstalled(string key)
+    {
+        if (Preview || localBusy) throw new InvalidOperationException("Amplifier is still checking its local installation. Try opening it when setup finishes.");
+        localBusy = true;
+        try
+        {
+            // Only the installer's exact Windows app record chooses an executable.
+            var installation = localService.Discover().SingleOrDefault(x => x.RegistryKey == key)
+                ?? throw new InvalidOperationException("Run Amplifier Setup to restore its installed-app entry.");
+            var previous = Preferences.LocalInstallation;
+            if (previous != null && (previous.RegistryKey != key || previous.Root != installation.Root || previous.Launcher != installation.Launcher))
+                throw new InvalidOperationException("This app already manages another installation. Its settings have been kept.");
+            var observed = await localService.Observe(installation, previous);
+            if (disposed || Preferences.LocalInstallation != previous)
+                throw new InvalidOperationException("The local computer changed while setup was being checked. Its settings have been kept.");
+            if (previous != null) return Preferences.Services.Single(x => x.Id == previous.RegistrationId);
+            return BindInstalled(installation, observed, makePreferred: false);
+        }
+        finally { localBusy = false; }
+    }
+    private Registration BindInstalled(InstalledService installation, LocalServiceObservation observed, bool makePreferred)
+    {
+        var computer = new Registration(Guid.NewGuid().ToString("N"), observed.Origin, "This PC");
+        var preferred = Preferences.PreferredId;
+        Preferences.Services.Add(computer);
+        if (makePreferred || preferred == null) Preferences.PreferredId = computer.Id;
+        Preferences.LocalInstallation = new(computer.Id, installation.RegistryKey, installation.Root, installation.Launcher, observed.Home, observed.Origin);
+        try { Save(); }
+        catch { Preferences.Services.Remove(computer); Preferences.PreferredId = preferred; Preferences.LocalInstallation = null; throw; }
+        Refresh();
+        return computer;
     }
     public void OpenDefault() => Activate(new());
     public void OpenComputer(string id, bool newWindow = false) => Activate(new(id, NewWindow: newWindow));
@@ -178,13 +224,7 @@ internal sealed class ClientController : IDisposable
             var installation = installations[0]; var observed = await localService.Observe(installation);
             if (MessageBox.Show("Use Amplifier installed on this PC? Opening this app will start its service when needed. Quit will offer to stop it. Your other computers stay independent.",
                 "Amplifier", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            var computer = new Registration(Guid.NewGuid().ToString("N"), observed.Origin, "This PC");
-            var preferred = Preferences.PreferredId;
-            Preferences.Services.Add(computer); Preferences.PreferredId = computer.Id;
-            Preferences.LocalInstallation = new(computer.Id, installation.RegistryKey, installation.Root, installation.Launcher, observed.Home, observed.Origin);
-            try { Save(); }
-            catch { Preferences.Services.Remove(computer); Preferences.PreferredId = preferred; Preferences.LocalInstallation = null; throw; }
-            Refresh();
+            BindInstalled(installation, observed, makePreferred: true);
         }
         finally { localBusy = false; }
         if (Preferences.LocalInstallation is { } current) OpenComputer(current.RegistrationId);
