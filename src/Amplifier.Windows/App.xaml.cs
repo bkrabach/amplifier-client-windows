@@ -61,16 +61,16 @@ public partial class App : Application
                 controller.Preferences.Finish = "dark";
                 controller.Save();
             }
-            var presenting = false;
-            async Task Activate(ClientActivation command)
+            // A first registration has no presentation to replace. Complete it
+            // before admitting another activation into this process.
+            if (activation.InstallationKey != null)
             {
-                if ((command.InstallationKey == null || command.Workspace.Background) && !presenting) { presenting = true; controller.Start(); }
-                await controller.ActivateNative(command);
+                await controller.ActivateNative(activation);
+                if (!activation.Workspace.Background) { Shutdown(); return; }
             }
-            activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => Activate(command)).Task.Unwrap());
-            await Activate(activation);
-            // A normal open arriving while setup checks its owner keeps the app alive.
-            if (registrationRequest && !presenting) Shutdown();
+            controller.Start();
+            activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => controller.ActivateNative(command)).Task.Unwrap());
+            if (activation.InstallationKey == null) await controller.ActivateNative(activation);
         }
         catch (Exception error)
         {
