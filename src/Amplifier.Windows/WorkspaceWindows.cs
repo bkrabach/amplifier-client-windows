@@ -287,9 +287,29 @@ internal sealed class WorkspaceView : IDisposable
     public void SuspendPresentation()
     {
         revision++; lastPresentation = null; titleArea = null;
+        RevokePresentation(revision);
         suspendingPresentation = true;
         try { window.ResetPresentation(this); }
         finally { suspendingPresentation = false; }
+    }
+    private async void RevokePresentation(long revokedAt)
+    {
+        if (disposed || !documentReady || web.CoreWebView2 is not { } core) return;
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        try
+        {
+            await core.ExecuteScriptAsync($$"""
+                (() => {
+                  if (window !== window.top || location.origin !== {{origin}}) return;
+                  const state = window.amplifierWindow?.getState?.();
+                  if (state && state.revision < {{revokedAt}}) {
+                    window.amplifierWindow = null;
+                    window.dispatchEvent(new Event('amplifier-window-changed'));
+                  }
+                })();
+                """);
+        }
+        catch (Exception) { /* Navigation/disposal already revoked the native receiver. */ }
     }
     public async void RefreshPresentation(string? label = null)
     {

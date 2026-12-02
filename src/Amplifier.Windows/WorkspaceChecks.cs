@@ -8,6 +8,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -21,16 +23,16 @@ namespace Amplifier.Windows;
 internal static class WorkspaceChecks
 {
     private static void Require(bool value, string name) { if (!value) throw new InvalidDataException(name); }
-    private static async Task Until(Func<bool> complete)
+    private static async Task Until(Func<bool> complete, [CallerArgumentExpression("complete")] string condition = "")
     {
         var end = DateTime.UtcNow.AddSeconds(30);
-        while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out."); await Task.Delay(50); }
+        while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out: " + condition); await Task.Delay(50); }
     }
     private static async Task UntilScript(WorkspaceBrowser browser, string script, string expected)
     {
         var end = DateTime.UtcNow.AddSeconds(30);
         while (await browser.CoreWebView2.ExecuteScriptAsync(script) != expected)
-        { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle."); await Task.Delay(50); }
+        { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle: " + script); await Task.Delay(50); }
     }
     private static T? Descendant<T>(DependencyObject node) where T : DependencyObject
     {
@@ -206,7 +208,7 @@ internal static class WorkspaceChecks
                 scope = "Real WebView2 and loopback pages; simulated local owner for consent/uncertainty. No live installation, account or managed service acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
-        if (failure != null) throw failure;
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
     }
     private sealed class SyntheticInstalledService : IInstalledLocalService
