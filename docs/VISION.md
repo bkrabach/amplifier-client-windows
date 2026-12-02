@@ -11,6 +11,12 @@ tokens are never copied into it. Open another computer or exact chat without
 replacing an unfinished window. Repeated ordinary opens bring its existing window
 forward without reloading. External websites open in the person's default browser.
 
+The shared workspace fills the window, including its themed header. Windows keeps
+its real caption controls, resizing, Snap and system menu. One compact computer
+menu shares that header with the existing navigation; there is no second native
+toolbar. Window commands remain available from native menus and keyboard shortcuts
+when a computer is unavailable or its page does not support the integrated header.
+
 Windows 11 is the supported desktop target. New users start with Tempo hidden.
 Existing preferences remain unchanged. New local installations enable their
 managed service at sign-in; remote-only use starts no local service.

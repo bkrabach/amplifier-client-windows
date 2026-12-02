@@ -1,0 +1,44 @@
+using Amplifier.Core;
+using System.Text.Json;
+
+internal static class WindowPresentationChecks
+{
+    public static int Run()
+    {
+        var count = 0;
+        void Check(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
+        void Assert(bool value) { if (!value) throw new Exception("Window presentation assertion failed."); }
+        var title = new WindowRect(0, 0, 1000, 40);
+        object Rect(double x = 0, double y = 0, double width = 100, double height = 30) => new { x, y, width, height };
+        string Layout(object[]? rectangles = null, object? background = null, long revision = 7)
+            => JsonSerializer.Serialize(new { version = 1, type = "layout", revision, viewport = new { width = 1200, height = 800 }, dragRegions = rectangles ?? [Rect()], background = background ?? "#123456" });
+        WindowPresentationMessage? Read(string value, WindowRect? area = null) => WindowPresentation.Read(value, 7, 1200, 800, area ?? title);
+        Check("native header accepts only current bounded presentation messages", () => {
+            var value = Read(Layout());
+            Assert(value is { Type: "layout", Background: "#123456" } && value.DragRegions.Count == 1 && value.Anchor == null);
+            var menu = Read(JsonSerializer.Serialize(new { version = 1, type = "computers", revision = 7, anchor = Rect(80, 3, 120, 32) }));
+            Assert(menu is { Type: "computers", Anchor: not null } && menu.DragRegions.Count == 0);
+            Assert(Read(Layout(revision: 6)) == null);
+            foreach (var type in new[] { "service", "navigate", "close", "execute", "credentials" })
+                Assert(Read(JsonSerializer.Serialize(new { version = 1, type, revision = 7, anchor = Rect() })) == null);
+            Assert(Read(Layout().Replace("\"version\":1", "\"version\":2")) == null);
+            Assert(Read(Layout().Replace("\"revision\":7", "\"revision\":7,\"extra\":true")) == null);
+        });
+        Check("native drag geometry cannot cover controls or escape the offered title area", () => {
+            foreach (var rect in new[] { Rect(-1), Rect(y: -1), Rect(width: 0), Rect(height: 0), Rect(999, width: 5), Rect(y: 35, height: 10), Rect(y: 700) })
+                Assert(Read(Layout([rect])) == null);
+            Assert(Read(Layout(Enumerable.Repeat(Rect(), 65).ToArray())) == null);
+            Assert(Read(Layout().Replace("\"width\":1200", "\"width\":800")) == null);
+            Assert(WindowPresentation.Read(Layout([]), 7, 1200, 800, null) is not null);
+            Assert(WindowPresentation.Read(Layout(), 7, 1200, 800, null) == null);
+        });
+        Check("native theme and parser reject unbounded or executable data", () => {
+            foreach (var color in new object[] { "red", "#abc", "#00000000", "url(file:///private)", "#12345Z", 4 })
+                Assert(Read(Layout(background: color)) == null);
+            foreach (var input in new[] { "null", "[]", "{", new string(' ', 16385), Layout().Replace("\"x\":0", "\"x\":1e300"), Layout().Replace("\"x\":0", "\"x\":\"0\"") })
+                Assert(Read(input) == null);
+            Assert(WindowPresentation.Read(Layout(), 7, double.NaN, 800, title) == null);
+        });
+        return count;
+    }
+}

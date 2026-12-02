@@ -5,10 +5,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 
 namespace Amplifier.Windows;
 
@@ -56,12 +59,16 @@ internal sealed class WorkspaceWindow : Window
     private readonly WorkspaceWindows manager;
     private readonly Grid pages = new();
     private readonly Dictionary<string, WorkspaceView> views = new();
-    private readonly MenuItem computers = new() { Header = "_Computers" };
+    private readonly ContextMenu computers = new();
+    private readonly ContextMenu commands = new();
+    private readonly WorkspaceChrome chrome;
     private WorkspaceView current = null!;
     private bool closed;
     public string RegistrationId => current.Registration.Id;
     public string SessionKey => current.SessionKey;
     public Uri Destination => current.Destination;
+    internal bool IntegratedHeader => chrome.Integrated;
+    internal void ToggleFullScreen() => chrome.ToggleFullScreen();
     public bool HasRegistration(string id) => views.Values.Any(x => x.Registration.Id == id);
     public bool Contains(string key, Uri? target) => views.TryGetValue(key, out var view) && (target == null || view.Destination == target);
 
@@ -69,35 +76,79 @@ internal sealed class WorkspaceWindow : Window
     {
         this.owner = owner; this.manager = manager;
         Width = 1200; Height = 820; MinWidth = 480; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        var root = new DockPanel(); Content = root;
-        var menu = new Menu(); DockPanel.SetDock(menu, Dock.Top); root.Children.Add(menu);
-        var app = new MenuItem { Header = "_Amplifier" }; menu.Items.Add(app); menu.Items.Add(computers);
-        Item(app, "_New window", () => owner.OpenComputer(RegistrationId, newWindow: true));
-        Item(app, "Open in default _browser", () => owner.Open(Destination));
-        app.Items.Add(new Separator()); Item(app, "_Settings…", owner.OpenSettings);
-        Item(app, "_Close window", Close); Item(app, "_Quit Amplifier", owner.Quit);
-        root.Children.Add(pages); Present(registration, destination);
+        Content = pages;
+        chrome = new WorkspaceChrome(this, () => ShowComputers(), ShowCommands);
+        chrome.Changed += () => current?.RefreshPresentation();
+        Item(commands, "_New window", () => owner.OpenComputer(RegistrationId, newWindow: true), "Ctrl+N");
+        Item(commands, "Open in default _browser", () => owner.Open(Destination), "Ctrl+Shift+B");
+        Item(commands, "_Computers…", () => ShowComputers(), "Ctrl+Shift+M");
+        commands.Items.Add(new Separator());
+        Item(commands, "_Back", () => current.Back(), "Alt+Left");
+        Item(commands, "_Forward", () => current.Forward(), "Alt+Right");
+        Item(commands, "_Reload", () => current.Reload(), "Ctrl+R");
+        Item(commands, "Full _screen", chrome.ToggleFullScreen, "F11");
+        commands.Items.Add(new Separator()); Item(commands, "_Settings…", owner.OpenSettings);
+        Item(commands, "_Close window", Close, "Ctrl+W"); Item(commands, "_Quit Amplifier", owner.Quit);
+        PreviewKeyDown += Shortcut;
+        Present(registration, destination);
         owner.Changed += RefreshComputers;
-        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; foreach (var view in views.Values) view.Dispose(); views.Clear(); };
+        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
     }
-    private static void Item(MenuItem parent, string name, Action action)
+    private static void Item(ItemsControl parent, string name, Action action, string gesture = "")
     {
-        var item = new MenuItem { Header = name }; item.Click += (_, _) => action(); parent.Items.Add(item);
+        var item = new MenuItem { Header = name, InputGestureText = gesture }; item.Click += (_, _) => action(); parent.Items.Add(item);
     }
+    private void Shortcut(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var modifiers = Keyboard.Modifiers;
+        Action? action = (key, modifiers) switch {
+            (Key.F10, ModifierKeys.None) => ShowCommands,
+            (Key.F11, ModifierKeys.None) => chrome.ToggleFullScreen,
+            (Key.M, ModifierKeys.Control | ModifierKeys.Shift) => () => ShowComputers(),
+            (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => () => owner.Open(Destination),
+            (Key.N, ModifierKeys.Control) => () => owner.OpenComputer(RegistrationId, newWindow: true),
+            (Key.W, ModifierKeys.Control) => Close,
+            (Key.R, ModifierKeys.Control) => () => current.Reload(),
+            (Key.Left, ModifierKeys.Alt) => () => current.Back(),
+            (Key.Right, ModifierKeys.Alt) => () => current.Forward(),
+            _ => null
+        };
+        if (action != null) { e.Handled = true; action(); }
+    }
+    private void ShowCommands() => ShowMenu(commands, new Rect(12, 8, 1, 1));
+    internal void ShowComputers(WindowRect? anchor = null)
+    {
+        RefreshComputers();
+        var zoom = current.Zoom;
+        ShowMenu(computers, anchor is { } rect ? new Rect(rect.X * zoom, rect.Y * zoom, rect.Width * zoom, rect.Height * zoom) : new Rect(12, 8, 1, 1));
+    }
+    private void ShowMenu(ContextMenu menu, Rect anchor)
+    {
+        menu.PlacementTarget = pages; menu.PlacementRectangle = anchor; menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+    internal WindowRect? TitleArea(WorkspaceView view) => chrome.UsableTitleArea(view.Root, view.Zoom);
+    internal bool IsCurrent(WorkspaceView view) => !closed && current == view;
+    internal void AcceptPresentation(WorkspaceView view, WindowPresentationMessage layout, bool overlay)
+    { if (IsCurrent(view)) chrome.Accept(layout, view.Zoom, overlay); }
+    internal void ResetPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.Reset(); }
     public void Present(Registration registration, Uri? destination = null)
     {
         if (closed) return;
         var key = WorkspacePolicy.SessionKey(registration);
         if (!views.TryGetValue(key, out var view))
         {
-            view = new WorkspaceView(owner, manager, registration, destination ?? new Endpoint(registration.Address).Origin);
+            view = new WorkspaceView(owner, manager, this, registration, destination ?? new Endpoint(registration.Address).Origin);
             views.Add(key, view); pages.Children.Add(view.Root);
         }
         else if (destination != null && view.Destination != destination)
             throw new InvalidOperationException("Open that chat in another window to keep the current draft.");
+        if (current != view) { current?.SuspendPresentation(); chrome.Reset(); }
         current = view;
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
         RefreshComputers();
+        current.RefreshPresentation();
     }
     public void RemoveRegistration(string id)
     {
@@ -124,6 +175,7 @@ internal sealed class WorkspaceWindow : Window
             computers.Items.Add(item);
         }
         computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", owner.OpenSettings);
+        current.RefreshPresentation(selected?.Label);
     }
     public void BringForward()
     {
@@ -136,24 +188,36 @@ internal sealed class WorkspaceView : IDisposable
 {
     private readonly ClientController owner;
     private readonly WorkspaceWindows manager;
+    private readonly WorkspaceWindow window;
     private readonly Endpoint endpoint;
-    private readonly WebView2 web = new();
+    private readonly WebView2CompositionControl web = new();
     private readonly StackPanel notice = new() { Margin = new Thickness(40), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 500 };
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 18, Margin = new Thickness(0, 0, 0, 18) };
     private bool disposed;
     private bool initialized;
+    private bool documentReady;
+    private bool updatingPresentation;
+    private bool refreshAgain;
+    private bool suspendingPresentation;
+    private long revision;
+    private string? lastPresentation;
+    private WindowRect? titleArea;
+    private string computerName;
+    public double Zoom => web.ZoomFactor;
     public Registration Registration { get; }
     public string SessionKey { get; }
     public Uri Destination { get; private set; }
     public Grid Root { get; } = new();
 
-    public WorkspaceView(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination)
+    public WorkspaceView(ClientController owner, WorkspaceWindows manager, WorkspaceWindow window, Registration registration, Uri destination)
     {
-        this.owner = owner; this.manager = manager; Registration = registration;
+        this.owner = owner; this.manager = manager; this.window = window; Registration = registration; computerName = registration.Label;
         endpoint = new Endpoint(registration.Address); Destination = destination; SessionKey = WorkspacePolicy.SessionKey(registration);
         AutomationProperties.SetName(web, "Amplifier workspace on " + registration.Label);
         Root.Children.Add(web); notice.Children.Add(message); Root.Children.Add(notice);
         Root.Loaded += async (_, _) => { if (!initialized) { initialized = true; await Initialize(); } };
+        web.ZoomFactorChanged += (_, _) => RefreshPresentation();
+        web.SizeChanged += (_, _) => RefreshPresentation();
     }
     private async Task Initialize()
     {
@@ -166,7 +230,10 @@ internal sealed class WorkspaceView : IDisposable
             if (disposed) return;
             var core = web.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
+            // Composition avoids child-HWND airspace above the native caption buttons.
+            // The bounded layout supplies hit tests; do not also enable engine dragging.
+            core.Settings.IsNonClientRegionSupportEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
             core.ServerCertificateErrorDetected += (_, e) =>
             {
@@ -177,7 +244,7 @@ internal sealed class WorkspaceView : IDisposable
             {
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)) { e.Cancel = true; return; }
                 var route = WorkspacePolicy.Classify(endpoint, target);
-                if (route == WorkspaceNavigation.Inside) return;
+                if (route == WorkspaceNavigation.Inside) { SuspendPresentation(); documentReady = false; return; }
                 e.Cancel = true;
                 if (route == WorkspaceNavigation.Browser && e.IsUserInitiated) owner.Open(target);
                 else if (route == WorkspaceNavigation.Browser) ShowNotice("This page wants to open another website.", "Open in browser", () => owner.Open(target));
@@ -187,6 +254,9 @@ internal sealed class WorkspaceView : IDisposable
                 if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target) && WorkspacePolicy.Classify(endpoint, target) == WorkspaceNavigation.Inside)
                     Destination = target;
             };
+            // CoreWebView2's event is top-level only. No frame message receivers or host objects.
+            core.WebMessageReceived += (_, e) => ReceivePresentation(e);
+            core.DOMContentLoaded += (_, _) => { documentReady = true; RefreshPresentation(); };
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
@@ -199,7 +269,7 @@ internal sealed class WorkspaceView : IDisposable
             };
             core.NavigationCompleted += (_, e) =>
             {
-                if (e.IsSuccess) { notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; }
+                if (e.IsSuccess) { notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation(); }
                 else ShowNotice("Amplifier could not open this computer. Check that it is running and its certificate is trusted.", "Try again", () => core.Navigate(Destination.AbsoluteUri));
             };
             core.ProcessFailed += (_, _) => ShowNotice("This workspace stopped responding. Close this window and reopen Amplifier. Other windows and saved chats are kept.");
@@ -211,9 +281,75 @@ internal sealed class WorkspaceView : IDisposable
         }
         catch (Exception) { if (!disposed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept."); }
     }
+    public void Back() { if (web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
+    public void Forward() { if (web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
+    public void Reload() => web.CoreWebView2?.Reload();
+    public void SuspendPresentation()
+    {
+        revision++; lastPresentation = null; titleArea = null;
+        suspendingPresentation = true;
+        try { window.ResetPresentation(this); }
+        finally { suspendingPresentation = false; }
+    }
+    public async void RefreshPresentation(string? label = null)
+    {
+        if (label != null) computerName = label;
+        if (updatingPresentation) { refreshAgain = true; return; }
+        if (disposed || suspendingPresentation || !documentReady || !window.IsCurrent(this) || web.CoreWebView2 is not { } core
+            || !Uri.TryCreate(core.Source, UriKind.Absolute, out var source)
+            || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside || web.ActualWidth <= 0 || web.ActualHeight <= 0) return;
+        titleArea = window.TitleArea(this);
+        var rect = titleArea is { } area ? new { x = area.X, y = area.Y, width = area.Width, height = area.Height } : null;
+        var shape = JsonSerializer.Serialize(new { origin = endpoint.ToString(), visible = rect != null, rect, scale = Zoom,
+            computerName = computerName.Length <= 160 ? computerName : computerName[..160], width = web.ActualWidth / Zoom, height = web.ActualHeight / Zoom });
+        if (shape == lastPresentation) return;
+        lastPresentation = shape; var currentRevision = ++revision;
+        var state = JsonSerializer.Serialize(new { version = 1, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
+            scale = Zoom, computerName = computerName.Length <= 160 ? computerName : computerName[..160] });
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        updatingPresentation = true;
+        try
+        {
+            await core.ExecuteScriptAsync($$"""
+                (() => {
+                  if (window !== window.top || location.origin !== {{origin}}) return;
+                  const state = Object.freeze({{state}});
+                  window.amplifierWindow = Object.freeze({version: 1, getState: () => state,
+                    postMessage: message => window.chrome.webview.postMessage(message)});
+                  window.dispatchEvent(new Event('amplifier-window-changed'));
+                })();
+                """);
+        }
+        catch (Exception) { if (!disposed && currentRevision == revision) SuspendPresentation(); }
+        finally { updatingPresentation = false; if (refreshAgain) { refreshAgain = false; RefreshPresentation(); } }
+    }
+    private void ReceivePresentation(CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        if (disposed || !documentReady || !window.IsCurrent(this) || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source)
+            || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside
+            || web.CoreWebView2?.Source != args.Source) return;
+        var json = args.WebMessageAsJson;
+        // A valid previous layout can already be queued during resize/navigation.
+        // It is stale, not a new request to reset the current window's chrome.
+        if (json.Length <= 16384)
+        {
+            try
+            {
+                using var message = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
+                if (message.RootElement.ValueKind == JsonValueKind.Object && message.RootElement.TryGetProperty("revision", out var sent)
+                    && sent.TryGetInt64(out var sentRevision) && sentRevision != revision) return;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException) { }
+        }
+        var value = WindowPresentation.Read(json, revision, web.ActualWidth / Zoom, web.ActualHeight / Zoom, titleArea);
+        if (value == null) { SuspendPresentation(); return; }
+        if (value.Type == "computers") window.ShowComputers(value.Anchor);
+        else window.AcceptPresentation(this, value, titleArea != null);
+    }
     private void ShowNotice(string text, string? action = null, Action? clicked = null)
     {
         if (disposed) return;
+        documentReady = false; SuspendPresentation();
         message.Text = text;
         while (notice.Children.Count > 1) notice.Children.RemoveAt(1);
         if (action != null)
@@ -221,6 +357,8 @@ internal sealed class WorkspaceView : IDisposable
             var button = new Button { Content = action, Padding = new Thickness(18, 8, 18, 8), HorizontalAlignment = HorizontalAlignment.Left };
             button.Click += (_, _) => clicked?.Invoke(); notice.Children.Add(button);
         }
+        var computers = new Button { Content = "Choose computer", Padding = new Thickness(18, 8, 18, 8), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        computers.Click += (_, _) => window.ShowComputers(); notice.Children.Add(computers);
         web.Visibility = Visibility.Collapsed; notice.Visibility = Visibility.Visible;
     }
     public void Dispose() { disposed = true; web.Dispose(); }
