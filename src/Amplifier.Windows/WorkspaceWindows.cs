@@ -382,7 +382,10 @@ internal sealed class WorkspaceView : IDisposable
         }
         var computers = new Button { Content = "Choose computer", Padding = new Thickness(18, 8, 18, 8), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         computers.Click += (_, _) => window.ShowComputers(); notice.Children.Add(computers);
-        web.Visibility = Visibility.Collapsed; notice.Visibility = Visibility.Visible;
+        // The composition controller is initialized against this layout size.
+        // Collapsing it while opening leaves Chromium at its default viewport;
+        // hide its pixels without removing the bounds behind the notice.
+        web.Visibility = Visibility.Hidden; notice.Visibility = Visibility.Visible;
     }
     public void Dispose() { disposed = true; web.Dispose(); }
 }
