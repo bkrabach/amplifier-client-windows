@@ -11,9 +11,17 @@ public partial class App : Application
 {
     private Mutex? singleton;
     private ClientController? controller;
+    private ActivationPipe? activationPipe;
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.SequenceEqual(new[] { "--workspace-self-test" }))
+        {
+            var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
+            try { await WorkspaceChecks.RunAsync(results); Shutdown(0); }
+            catch (Exception error) { Directory.CreateDirectory(results); File.WriteAllText(Path.Combine(results, "workspace-failure.txt"), error.ToString()); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--self-test", StringComparer.Ordinal))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
@@ -28,17 +36,13 @@ public partial class App : Application
             catch (Exception error) { Directory.CreateDirectory(results);File.WriteAllText(Path.Combine(results,"interaction-failure.txt"),error.ToString());Shutdown(1); }
             return;
         }
-        if (e.Args.Length == 2 && e.Args[0] == "--workspace-check")
-        {
-            try { var target = new Endpoint(e.Args[1]);Shutdown(await new WebAppOpener().OpenAsync(target.Origin) ? 0 : 2); }
-            catch { Shutdown(1); }
-            return;
-        }
         var preview = e.Args.Contains("--preview", StringComparer.Ordinal);
-        singleton = new Mutex(true, "Local\\Microsoft.Amplifier.Windows" + (preview ? ".Preview" : ""), out var first);
-        if (!first) { Shutdown();return; }
         try
         {
+            var activation = WorkspaceActivation.Parse(e.Args);
+            var pipeName = ActivationPipe.Name(preview);
+            singleton = new Mutex(true, "Local\\" + pipeName, out var first);
+            if (!first) { await ActivationPipe.Forward(pipeName, activation); Shutdown(); return; }
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", preview ? "Amplifier for Windows Preview" : "Amplifier for Windows");
             Directory.CreateDirectory(directory);
             controller = new ClientController(directory, preview);
@@ -49,6 +53,8 @@ public partial class App : Application
                 controller.Save();
             }
             controller.Start();
+            activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => controller.Activate(command)).Task);
+            controller.Activate(activation);
         }
         catch (Exception error)
         {
@@ -57,5 +63,5 @@ public partial class App : Application
             Shutdown(1);
         }
     }
-    protected override void OnExit(ExitEventArgs e) { controller?.Dispose();singleton?.Dispose();base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { activationPipe?.Dispose();controller?.Dispose();singleton?.Dispose();base.OnExit(e); }
 }

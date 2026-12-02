@@ -1,0 +1,137 @@
+using Amplifier.Core;
+using Microsoft.Web.WebView2.Wpf;
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+
+namespace Amplifier.Windows;
+
+/// Disposable loopback pages and a unique user directory. Never connects to a saved computer.
+internal static class WorkspaceChecks
+{
+    private static void Require(bool value, string name) { if (!value) throw new InvalidDataException(name); }
+    private static async Task Until(Func<bool> complete)
+    {
+        var end = DateTime.UtcNow.AddSeconds(30);
+        while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out."); await Task.Delay(50); }
+    }
+    private static T? Descendant<T>(DependencyObject node) where T : DependencyObject
+    {
+        if (node is T match) return match;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (Descendant<T>(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+        return null;
+    }
+    private static WorkspaceWindow[] Windows() => Application.Current.Windows.OfType<WorkspaceWindow>().ToArray();
+    private static async Task<WebView2> Ready(WorkspaceWindow window)
+    {
+        WebView2? view = null;
+        await Until(() => (view = Descendant<WebView2>(window))?.CoreWebView2 != null);
+        var end = DateTime.UtcNow.AddSeconds(30);
+        while (await view!.CoreWebView2.ExecuteScriptAsync("Boolean(document.getElementById('workspace-check'))") != "true")
+        { if (DateTime.UtcNow > end) throw new TimeoutException("Synthetic workspace did not render."); await Task.Delay(50); }
+        return view;
+    }
+    public static async Task RunAsync(string resultDirectory)
+    {
+        Directory.CreateDirectory(resultDirectory);
+        var state = Path.Combine(Path.GetTempPath(), "Amplifier-workspace-check-" + Guid.NewGuid().ToString("N"));
+        using var stop = new CancellationTokenSource();
+        var server = new TcpListener(IPAddress.Loopback, 0); server.Start();
+        var serving = Serve(server, stop.Token);
+        var origin = "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port;
+        var first = new Registration(Guid.NewGuid().ToString("N"), origin, "First account");
+        var other = new Registration(Guid.NewGuid().ToString("N"), origin, "Other account");
+        ClientController? owner = null;
+        Exception? failure = null;
+        var cleaned = false;
+        try
+        {
+            owner = new ClientController(state);
+            Require(owner.Preferences.HideTempo, "New user Tempo must be hidden.");
+            owner.Preferences.Services.AddRange([first, other]); owner.Preferences.PreferredId = first.Id; owner.Save();
+            owner.OpenDefault(); await Until(() => Windows().Length == 1);
+            var firstWindow = Windows().Single(); var firstView = await Ready(firstWindow);
+            await firstView.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('account', 'one'); window.unsentDraft = 'kept';");
+            owner.OpenDefault(); Require(Windows().Length == 1, "Repeated opening should reuse the window.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Reopening reloaded a draft.");
+            owner.Prefer(other); owner.OpenDefault(); await Until(() => Windows().Length == 2);
+            var otherWindow = Windows().Single(x => x.RegistrationId == other.Id); var otherView = await Ready(otherWindow);
+            Require(await otherView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null", "Computer sessions leaked.");
+            owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
+            var secondFirst = Windows().Single(x => x != firstWindow && x.RegistrationId == first.Id); var secondView = await Ready(secondFirst);
+            Require(await secondView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Same connection lost sign-in storage.");
+            owner.Activate(new(first.Id, "exact&chat")); await Until(() => Windows().Length == 4);
+            var chat = Windows().Single(x => x.Destination.Query.Contains("exact%26chat", StringComparison.Ordinal)); await Ready(chat);
+            owner.Activate(new(first.Id, "exact&chat")); Require(Windows().Length == 4, "Exact chat opening duplicated the existing window.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Targeted navigation replaced the first draft.");
+            WorkspaceActivation? received = null;
+            var pipeName = ActivationPipe.Name(preview: true) + ".Check." + Guid.NewGuid().ToString("N");
+            using (var pipe = new ActivationPipe(pipeName, command => { received = command; return Task.CompletedTask; }))
+            {
+                var intent = new WorkspaceActivation(first.Id, "exact&chat");
+                await ActivationPipe.Forward(pipeName, intent); Require(received == intent, "Second-launch destination changed.");
+            }
+            firstWindow.Close(); Require(Windows().Length == 3, "Closing one workspace affected another.");
+            owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 4);
+            var reopened = await Ready(Windows().Last());
+            Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
+        }
+        catch (Exception error) { failure = error; }
+        finally
+        {
+            owner?.Dispose(); stop.Cancel(); server.Stop(); await serving;
+            var end = DateTime.UtcNow.AddSeconds(20);
+            do
+            {
+                try { if (Directory.Exists(state)) Directory.Delete(state, recursive: true); cleaned = true; break; }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { await Task.Delay(200); }
+            } while (DateTime.UtcNow < end);
+            File.WriteAllText(Path.Combine(resultDirectory, "workspace.json"), JsonSerializer.Serialize(new {
+                passed = failure == null && cleaned, realWebView2 = true, serverStopped = true, windowsClosed = Windows().Length == 0,
+                privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
+                scope = "Synthetic loopback workspace/session/activation; no installer, live account or local service acceptance"
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        if (failure != null) throw failure;
+        Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
+    }
+    private static async Task Serve(TcpListener listener, CancellationToken stop)
+    {
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stop);
+                using var stream = client.GetStream();
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(stop); request.CancelAfter(TimeSpan.FromSeconds(2));
+                var buffer = new byte[8192];
+                try
+                {
+                    var read = 0;
+                    while (read < buffer.Length)
+                    {
+                        var next = await stream.ReadAsync(buffer.AsMemory(read), request.Token);
+                        if (next == 0) break;
+                        read += next;
+                        if (Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) break;
+                    }
+                    if (!Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
+                    var body = "<!doctype html><html><title>Amplifier test</title><body><h1 id='workspace-check'>Amplifier workspace</h1><textarea aria-label='Draft'></textarea></body></html>";
+                    var response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);
+                    await stream.WriteAsync(response, request.Token);
+                }
+                catch (Exception error) when (error is IOException or OperationCanceledException) { }
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or SocketException) { }
+    }
+}

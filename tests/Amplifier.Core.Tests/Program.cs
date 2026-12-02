@@ -129,15 +129,7 @@ await Check("notice size defaults to compact and never exceeds original size", (
     Assert(NoticeSizes.Scale(NoticeSize.Comfortable)<NoticeSizes.Scale(NoticeSize.Large));
     Assert(NoticeSizes.Scale(NoticeSize.Large)==1);return Task.CompletedTask;
 });
-await Check("PWA launch is exact-origin and preserves the chat argument without shell parsing", async () => {
-    var app=new InstalledWebApp("https://example.test/",new string('a',32),"Profile 2");
-    Assert(app.Accepts(endpoint.Chat("a&b")));
-    Assert(app.Arguments(endpoint.Chat("a&b")).Last()=="--app-launch-url-for-shortcuts-menu-item=https://example.test/?chat=a%26b");
-    foreach(var target in new[]{"https://other.test/","https://example.test:444/","http://example.test/","https://user@example.test/"})
-        await Reject(()=>Task.FromResult(app.Arguments(new Uri(target))));
-    Assert(!(app with { Profile="../profile" }).Accepts(endpoint.Origin));
-    Assert(!(app with { AppId="--bad" }).Accepts(endpoint.Origin));
-});
+
 await Check("display details never use raw tool input or an answer before the latest user", () => {
     JsonElement Parse(string json)=>JsonDocument.Parse(json).RootElement;
     Assert(NoticeDetails.Response(Parse("""[{"role":"assistant","text":"old"},{"role":"user","text":"new"}]"""))==null);
@@ -287,6 +279,7 @@ try {
         var path=Path.Combine(temp,"broken.json");File.WriteAllText(path,"broken");await Reject(()=>Task.FromResult(AtomicFile.Read(path,()=>new Preferences())));Assert(File.ReadAllText(path)=="broken");
     });
 } finally { Directory.Delete(temp,true); }
+passed += WorkspaceChecks.Run();
 Console.WriteLine($"{passed} focused checks passed.");
 sealed class TestFailure(string message):Exception(message);
 sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> handle):HttpMessageHandler

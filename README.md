@@ -1,34 +1,34 @@
 # Amplifier for Windows
 
-Native Windows tray and optional Tempo companion for one or more Amplifier services.
-This is an **early development preview**, not a signed end-user release. The initial
-implementation is under review; Windows interaction and installation acceptance
-are tracked separately from compilation.
+Amplifier's native workspace for Windows 11, with a tray menu and optional Tempo.
+Open one or more computers in separate windows, each with its own sign-in. The
+workspace uses the web client served by that computer; it contains no second
+agent runtime.
 
-The Windows client follows the shared desktop experience: connection approval,
-service-scoped attention, a small composer, and six animated crystal avatars. The
-existing web client remains the full workspace. Chat pairing does not authorize
-browser or desktop execution.
+This is an **unsigned development preview**. Signed installation, local-service
+lifecycle and physical Windows acceptance are still required before consumer release.
 
-## Project home
+## Try the workspace
 
-Development temporarily lives at `bkrabach/amplifier-client-windows`, pending the
-owner's Microsoft repository registration process. The intended destination is
-`microsoft/amplifier-client-windows`. The repository includes the ecosystem's
-standard contribution and legal text below; **Microsoft CLA automation and
-organization teams are not configured in this personal repository**.
+Open `Amplifier.exe`, add the computer's Amplifier address, then sign in normally.
+Use **Computers** to open another computer without replacing your current window.
+**Amplifier → New window** opens another window on the same computer. Closing a
+window leaves the tray app running; use **Quit Amplifier** to exit the preview.
 
-## Design and delivery
+Tempo starts hidden for new users. Enable its connection from **Settings → Computers
+→ More → Enable Tempo**, then choose **Show Tempo** in the tray menu. Existing
+preferences and saved replies are retained.
 
-- [Product vision](docs/VISION.md)
-- [Windows contract](contracts/windows-client.v1.md)
-- [Architecture and ownership](docs/architecture.md)
-- [Development](CONTRIBUTING.md) and [build/qualification](docs/qualification.md)
-- [Repository audit and transfer checklist](docs/repository-audit.md)
+## Design and development
 
-No server installation, service restart, browser-profile access, or native task
-executor is part of this client. Keep real connection credentials, host addresses,
-private screenshots, and machine-specific evidence out of this public repository.
+- [Product direction](https://github.com/microsoft/amplifier/tree/main/docs/product)
+- [Windows vision](docs/VISION.md) and [contract](contracts/windows-client.v1.md)
+- [Architecture](docs/architecture.md)
+- [Contributing](CONTRIBUTING.md) and [qualification](docs/qualification.md)
+
+The source home is `bkrabach/amplifier-client-windows`. This client does not copy
+browser profiles or turn chat pairing into computer-control permission. Keep
+credentials, private addresses and screenshots out of public source.
 
 ## Contributing
 

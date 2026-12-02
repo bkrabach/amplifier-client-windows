@@ -25,9 +25,17 @@ Source implementation, physical acceptance and published delivery are distinct.
   their original ID, payload and destination. No automatic resend on startup,
   reconnect, wake or a repeated activation. An unavailable service cannot receive
   another service's command. Forget does not silently discard uncertain messages.
-- **WP6: Independent delivery.** Stable application identity, signed installer and
-  verified update preserve settings and saved intent. No server installation or
-  restart is a side effect. Unsigned development packages are labeled honestly.
+- **WP6: Native workspace.** One registry feeds windows, Settings and Tempo.
+  Persistent web sessions are isolated by registration and host binding. Exact
+  destinations stay captured; ordinary reopening preserves the existing view and
+  draft. Explicit new windows are supported. External websites use the default
+  browser; no browser credential copying or general native script bridge.
+- **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
+  Quit ends the app and only its managed local service, with an active-work choice.
+  Remote-only use starts no local host. New local installs start their service at
+  sign-in; existing choices are kept. New users have Tempo hidden. Signed delivery
+  and updates preserve settings and saved intent. Unsupported lifecycle integration
+  and unsigned development builds are labeled honestly.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.

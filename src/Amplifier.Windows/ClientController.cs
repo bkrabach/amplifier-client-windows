@@ -36,7 +36,7 @@ internal sealed class ClientController : IDisposable
     private readonly Dictionary<string, ServiceRuntime> services = new();
     private readonly Forms.NotifyIcon tray;
     private readonly TempoWindow tempo;
-    private readonly WebAppOpener webApp = new();
+    private readonly WorkspaceWindows workspaces;
     private SettingsWindow? settings;
     private bool disposed;
     private readonly SharedDismissals dismissals;
@@ -54,7 +54,7 @@ internal sealed class ClientController : IDisposable
         preferencePath = Path.Combine(directory, "preferences.json");
         dismissals = new SharedDismissals(Path.Combine(directory, "dismissals.json"));
         _ = dismissals.Entries; // Preserve/report a corrupt journal; never reset silently.
-        Preferences = AtomicFile.Read(preferencePath, () => new Preferences());
+        Preferences = AtomicFile.Read(preferencePath, Preferences.ForNewUser);
         if (Preferences.Version != 1 || Preferences.Services.Select(x => x.Id).Distinct().Count() != Preferences.Services.Count)
             throw new InvalidDataException("Unsupported or corrupt saved service catalog.");
         foreach (var service in Preferences.Services) _ = new Endpoint(service.Address);
@@ -64,6 +64,7 @@ internal sealed class ClientController : IDisposable
         tray = new Forms.NotifyIcon { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "amplifier.ico")), Visible = true, Text = "Amplifier" };
         tray.DoubleClick += (_, _) => OpenDefault();
         tempo = new TempoWindow(this);
+        workspaces = new WorkspaceWindows(this, directory);
     }
     public void Start()
     {
@@ -80,7 +81,6 @@ internal sealed class ClientController : IDisposable
         else foreach (var service in Preferences.Services) Connect(service);
         Refresh();
         if (!Preferences.HideTempo) tempo.Show();
-        if (Preferences.Services.Count == 0) OpenSettings();
     }
     public void Save() => AtomicFile.Write(preferencePath, Preferences);
     public void PreferencesChanged() { Save();Refresh(); }
@@ -91,26 +91,51 @@ internal sealed class ClientController : IDisposable
     }
     public void Open(Uri url)
     {
+        if (!url.IsAbsoluteUri || url.UserInfo.Length != 0 || url.Scheme is not ("https" or "http")) return;
         try { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
         catch { MessageBox.Show("Windows could not open the browser. Your chat has not been marked read.", "Amplifier"); }
     }
-    private async void OpenWorkspace(Uri url)
+    public void Activate(WorkspaceActivation activation)
     {
-        try { if (!await webApp.OpenAsync(url)) Open(url); }
-        catch { MessageBox.Show("Windows could not open the installed Amplifier web app. Your chat has not been marked read.", "Amplifier"); }
+        if (activation.Background) return;
+        if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
+        try
+        {
+            var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
+            workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
+        }
+        catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
     }
-    public void OpenDefault()
-    {
-        if (Preview) { OpenSettings();return; }
-        var selected = Preferences.Services.FirstOrDefault(x => x.Id == Preferences.PreferredId) ?? Preferences.Services.FirstOrDefault();
-        if (selected == null) OpenSettings();else OpenWorkspace(new Endpoint(selected.Address).Origin);
-    }
+    public void OpenDefault() => Activate(new());
+    public void OpenComputer(string id, bool newWindow = false) => Activate(new(id, NewWindow: newWindow));
     public void OpenChat(NoticeRow row)
     {
         if (Preview) { OpenSettings();return; }
         var service = Preferences.Services.FirstOrDefault(x => x.Id == row.RegistrationId && x.HostIdentity == row.HostIdentity);
-        if (service != null) OpenWorkspace(new Endpoint(service.Address).Chat(row.SessionId));
+        if (service != null) Activate(new(service.Id, row.SessionId));
     }
+    public void AddComputer(Endpoint endpoint, string label)
+    {
+        if (Preview) return;
+        var registration = new Registration(Guid.NewGuid().ToString("N"), endpoint.ToString(), label.Trim());
+        var preferred = Preferences.PreferredId;
+        Preferences.Services.Add(registration); Preferences.PreferredId ??= registration.Id;
+        try { Save(); }
+        catch { Preferences.Services.Remove(registration); Preferences.PreferredId = preferred; throw; }
+        Refresh(); OpenComputer(registration.Id);
+    }
+    public void Rename(Registration registration, string name)
+    {
+        var index = Preferences.Services.FindIndex(x => x.Id == registration.Id);
+        if (index < 0 || name.Length > 100) return;
+        var updated = registration with { Name = name.Trim() };
+        Preferences.Services[index] = updated; Save();
+        if (services.TryGetValue(registration.Id, out var runtime)) runtime.Registration = updated;
+        Refresh();
+    }
+    public void Prefer(Registration registration) { Preferences.PreferredId = registration.Id; PreferencesChanged(); }
+    // Local service ownership is attached only through the installation owner, never inferred from an origin.
+    public void Quit() => Application.Current.Shutdown();
     public void Dismiss(NoticeRow row)
     {
         if (Preview) { Preferences.Dismissed[row.Key] = row.Fingerprint; Refresh(); return; }
@@ -139,19 +164,22 @@ internal sealed class ClientController : IDisposable
         finally { runtime.SyncingDismissals = false; if (!disposed) Refresh(); }
     }
     public void ToggleTempo() { Preferences.HideTempo = !Preferences.HideTempo;Save();if (Preferences.HideTempo) tempo.Hide();else tempo.Show();Refresh(); }
-    public string Status(string id) => services.TryGetValue(id, out var runtime) ? runtime.Status + (runtime.DismissalStatus == null ? "" : " · " + runtime.DismissalStatus) : "Disconnected";
-    public async Task RegisterAsync(Endpoint endpoint, string label, string token, CancellationToken cancellation)
+    public string Status(string id) => services.TryGetValue(id, out var runtime) ? runtime.Status + (runtime.DismissalStatus == null ? "" : " · " + runtime.DismissalStatus) : "Sign in in the workspace";
+    public async Task RegisterAsync(Endpoint endpoint, string label, string token, CancellationToken cancellation, string? existingId = null)
     {
         if (Preview) throw new InvalidOperationException("Connections are disabled in the isolated preview.");
-        if (Preferences.Services.Any(x => new Endpoint(x.Address) == endpoint)) throw new InvalidOperationException("This service is already registered.");
+        var previous = existingId == null ? null : Preferences.Services.SingleOrDefault(x => x.Id == existingId);
+        if (existingId != null && (previous == null || new Endpoint(previous.Address) != endpoint)) throw new InvalidOperationException("The selected computer changed. Nothing was connected.");
+        if (previous?.HostIdentity != null) throw new InvalidOperationException("Tempo is already connected for this computer.");
         using var transport = new HostTransport(endpoint, token, Preferences.ClientId);
-        var host = await new ObservationClient(transport).AttachAsync(null, cancellation);
-        var registration = new Registration(Guid.NewGuid().ToString("N"), endpoint.ToString(), label.Trim(), host);
+        var host = await new ObservationClient(transport).AttachAsync(previous?.HostIdentity, cancellation);
+        var registration = new Registration(previous?.Id ?? Guid.NewGuid().ToString("N"), endpoint.ToString(), label.Trim(), host);
         cancellation.ThrowIfCancellationRequested();
         var previousPreferred = Preferences.PreferredId;
         credentials.Write(registration.Id, token);
-        try { Preferences.Services.Add(registration);Preferences.PreferredId ??= registration.Id;Save(); }
-        catch { Preferences.Services.Remove(registration);Preferences.PreferredId = previousPreferred;credentials.Remove(registration.Id);throw; }
+        try { if (previous != null) Preferences.Services.Remove(previous); Preferences.Services.Add(registration);Preferences.PreferredId ??= registration.Id;Save(); }
+        catch { Preferences.Services.Remove(registration); if (previous != null) Preferences.Services.Add(previous); Preferences.PreferredId = previousPreferred;credentials.Remove(registration.Id);throw; }
+        if (services.Remove(registration.Id, out var old)) old.Dispose();
         Connect(registration);Refresh();
     }
     public void Pause(Registration registration)
@@ -166,7 +194,8 @@ internal sealed class ClientController : IDisposable
     {
         if (Preview) return;
         if (services.GetValueOrDefault(registration.Id)?.Sending == true) throw new InvalidOperationException("Wait for current message delivery before forgetting this service.");
-        if (MessageBox.Show("Forget " + registration.Label + " on this PC? Saved messages remain with their original destination. Host revocation is separate.", "Amplifier", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        if (MessageBox.Show("Close this computer's windows and forget " + registration.Label + " on this PC? Save unfinished drafts first. Saved messages keep their original destination. Host revocation is separate.", "Amplifier", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        workspaces.CloseRegistration(registration.Id);
         credentials.Remove(registration.Id);
         Preferences.Services.RemoveAll(x => x.Id == registration.Id);
         if (Preferences.PreferredId == registration.Id) Preferences.PreferredId = Preferences.Services.FirstOrDefault()?.Id;
@@ -183,7 +212,7 @@ internal sealed class ClientController : IDisposable
     public void Compose() { if (Preview) OpenSettings();else new ComposerWindow(this).Show(); }
     private void Connect(Registration registration)
     {
-        if (registration.Paused) return;
+        if (registration.Paused || registration.HostIdentity == null) return;
         try
         {
             var runtime = new ServiceRuntime(registration, new HostTransport(new Endpoint(registration.Address), credentials.Read(registration.Id), Preferences.ClientId));
@@ -242,13 +271,13 @@ internal sealed class ClientController : IDisposable
         menu.Items.Add(Connected ? BubbleCountLabel + " · " + Working + " working" : "No services connected").Enabled = false;
         menu.Items.Add("Open Amplifier", null, (_, _) => OpenDefault());
         menu.Items.Add("New message…", null, (_, _) => Compose()).Enabled = !Preview;
-        var serviceMenu = new Forms.ToolStripMenuItem("Services");
+        var serviceMenu = new Forms.ToolStripMenuItem("Computers");
         foreach (var registration in Preferences.Services)
-            serviceMenu.DropDownItems.Add(registration.Label + " · " + Status(registration.Id), null, (_, _) => { Preferences.PreferredId = registration.Id;Save(); });
+            serviceMenu.DropDownItems.Add(registration.Label, null, (_, _) => OpenComputer(registration.Id));
         menu.Items.Add(serviceMenu);menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(Preferences.HideTempo ? "Show Tempo" : "Hide Tempo", null, (_, _) => ToggleTempo());
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
-        menu.Items.Add("Quit Amplifier", null, (_, _) => Application.Current.Shutdown());
+        menu.Items.Add("Quit Amplifier", null, (_, _) => Quit());
         var previous = tray.ContextMenuStrip;tray.ContextMenuStrip = menu;previous?.Dispose();
         tray.Text = Preview ? "Amplifier preview · synthetic activity" : Connected ? "Amplifier · " + BubbleCountLabel + " · " + Working + " working" : "Amplifier · disconnected";
         tempo.Refresh();Changed?.Invoke();
@@ -256,6 +285,6 @@ internal sealed class ClientController : IDisposable
     public void Dispose()
     {
         disposed = true;foreach (var runtime in services.Values) runtime.Dispose();services.Clear();
-        tray.Visible = false;tray.Dispose();tempo.Dispose();settings?.Close();
+        tray.Visible = false;tray.Dispose();tempo.Dispose();settings?.Close();workspaces.Dispose();
     }
 }

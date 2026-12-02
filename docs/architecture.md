@@ -23,12 +23,10 @@ binding for each credential. Local presentation state is not another unread stor
 
 The Windows shell owns tray, passive companion, actionable settings/composer,
 Windows user-protected credentials and installation lifecycle. The existing web
-client owns full workspace rendering. Browser handoff cannot claim warm PWA reuse
-until tested with the chosen Windows installation/profile; do not inspect or copy
-private browser profile data to manufacture that proof.
+client owns full workspace rendering. The native workspace uses the host-served web client through WebView2; no frontend
+source is copied into this repository.
 
-The initial public home is bkrabach/amplifier-client-windows, pending the owner's
-Microsoft registration and transfer. Signing identity,
+The source home is bkrabach/amplifier-client-windows. Signing identity,
 installer/update channel, real Windows hardware and physical acceptance are explicit
 release prerequisites. Linux compilation is not Windows interaction qualification.
 
@@ -53,12 +51,43 @@ complete matching fingerprint with no active turn. Tool display uses projected
 labels/hints only, not raw inputs/results. A detail failure cannot broaden scope,
 mark read, replay work or discard the authoritative observation.
 
-Windows installed Edge PWA registrations provide the start origin, app ID and
-profile directory. An unambiguous same-origin registration launches through Edge
-with the same Chromium app/shortcut URL arguments used by the Mac adapter. No
-browser profile database, cookies or credentials are read. Other/ambiguous origins
-retain ordinary browser navigation. Launch-handler support in the web app remains
-necessary for warm in-place navigation; discovery alone does not prove reuse.
+### Workspace and activation
+
+`ClientController.Preferences.Services` is the only computer registry. A direct
+workspace registration needs only its origin; its normal login occurs inside
+WebView2. Optional Tempo pairing adds the existing restricted observation/reply
+credential in DPAPI. Pairing is separate from the web session and cannot supply
+local lifecycle or computer-control authority. Adding Tempo to an unpaired entry
+pins its durable host identity; subsequent workspace opens use that newly bound
+session and may require sign-in again. Existing open views are not retargeted.
+
+`WorkspaceWindows` owns WebView2 environments and windows. Persistent user-data
+folders use the SHA-256 of registration ID, normalized origin and host binding.
+Two registrations on the same origin deliberately retain separate account sessions.
+An explicit chat reuses only its matching window, or creates a new one; default
+opening reuses an existing window without navigating. Changing preferred computer
+never changes an existing window. Forget asks before closing that computer's views;
+its saved replies and private session data are retained, never retargeted.
+
+Only same-origin navigation stays embedded. External HTTP(S) user navigation opens
+in the normal browser, and redirected external navigation requires a click. Other
+schemes and credential-bearing URLs are refused. Certificate failures are canceled;
+no bypass, host objects or web-message bridge is installed. The canonical served
+web client remains the sole workspace implementation.
+
+`ActivationPipe` forwards allowlisted presentation intent to the existing process.
+The pipe is limited to the current OS user and desktop session, bounds input/time,
+and carries registration/chat IDs rather than arbitrary URLs or native commands.
+The launching process grants foreground permission only to that pipe's server PID.
+No activation replays a message, changes a preferred computer or starts a host.
+
+The Microsoft Edge WebView2 Evergreen runtime is separate from the browser. The
+client pins its SDK package; a missing runtime offers Microsoft's normal download.
+The eventual installer must satisfy this prerequisite through its ordinary owner.
+Stable installation binding and local start/quit/start-at-sign-in require the
+canonical installed launcher. Until that integration is qualified, this preview
+connects to existing hosts and Quit closes only the native app. It does not infer
+ownership from localhost or invoke Task Scheduler directly.
 
 ### Shared display receipts
 
