@@ -23,12 +23,10 @@ binding for each credential. Local presentation state is not another unread stor
 
 The Windows shell owns tray, passive companion, actionable settings/composer,
 Windows user-protected credentials and installation lifecycle. The existing web
-client owns full workspace rendering. Browser handoff cannot claim warm PWA reuse
-until tested with the chosen Windows installation/profile; do not inspect or copy
-private browser profile data to manufacture that proof.
+client owns full workspace rendering. The native workspace uses the host-served web client through WebView2; no frontend
+source is copied into this repository.
 
-The initial public home is bkrabach/amplifier-client-windows, pending the owner's
-Microsoft registration and transfer. Signing identity,
+The source home is bkrabach/amplifier-client-windows. Signing identity,
 installer/update channel, real Windows hardware and physical acceptance are explicit
 release prerequisites. Linux compilation is not Windows interaction qualification.
 
@@ -53,12 +51,80 @@ complete matching fingerprint with no active turn. Tool display uses projected
 labels/hints only, not raw inputs/results. A detail failure cannot broaden scope,
 mark read, replay work or discard the authoritative observation.
 
-Windows installed Edge PWA registrations provide the start origin, app ID and
-profile directory. An unambiguous same-origin registration launches through Edge
-with the same Chromium app/shortcut URL arguments used by the Mac adapter. No
-browser profile database, cookies or credentials are read. Other/ambiguous origins
-retain ordinary browser navigation. Launch-handler support in the web app remains
-necessary for warm in-place navigation; discovery alone does not prove reuse.
+### Workspace and activation
+
+`ClientController.Preferences.Services` is the only computer registry. A direct
+workspace registration needs only its origin; its normal login occurs inside
+WebView2. Optional Tempo pairing adds the existing restricted observation/reply
+credential in DPAPI. Pairing is separate from the web session and cannot supply
+local lifecycle or computer-control authority. Adding Tempo to an unpaired entry
+pins its durable host identity; subsequent workspace opens use that newly bound
+session and may require sign-in again. Existing open views are not retargeted.
+
+`WorkspaceWindows` owns WebView2 environments and windows. Persistent user-data
+folders use the SHA-256 of registration ID, normalized origin and host binding.
+Two registrations on the same origin deliberately retain separate account sessions.
+Each window retains its visited computer views in memory; this is rendering
+state, not another computer registry. The Computers menu switches that window to
+the chosen view without reloading either page or losing drafts. Explicit New
+window stays separate. An exact chat reuses a matching retained view, or creates a
+new window; default opening resumes an existing view without navigating. Changing preferred computer
+never changes an existing window. Forget asks before closing that computer's views;
+its saved replies and private session data are retained, never retargeted.
+
+Only same-origin navigation stays embedded. External HTTP(S) user navigation opens
+in the normal browser, and redirected external navigation requires a click. Other
+schemes and credential-bearing URLs are refused. Certificate failures are canceled;
+no bypass, host objects or web-message bridge is installed. The canonical served
+web client remains the sole workspace implementation.
+
+`ActivationPipe` forwards allowlisted presentation intent to the existing process.
+The pipe is limited to the current OS user and desktop session, bounds input/time,
+and carries registration/chat IDs rather than arbitrary URLs or native commands.
+The launching process grants foreground permission only to that pipe's server PID.
+No activation replays a message, changes a preferred computer or starts a host.
+
+The Microsoft Edge WebView2 Evergreen runtime is separate from the browser. The
+client pins its SDK package. The build selects Microsoft's official bootstrapper,
+checks its Authenticode signature and retains its exact digest and publisher.
+The integrated installer must use those verified bytes if `--webview2-status`
+reports that the runtime is absent; a compile does not qualify installation.
+`InstalledLocalService` discovers the existing current-user Windows uninstall
+record, named `AmplifierUnified-<identity>` and owned by `windows_consumer_shell`.
+It accepts that owner's exact product name and InstallLocation, then calls only
+`<root>/bin/amplifier-unified.exe --consumer-setup-observe`. The installed command
+validates the private payload, service registration and authenticated health. Its
+root/launcher, home and HTTPS origin must match the saved binding on later reads.
+No path from a web server or companion observation becomes an executable.
+
+In this separate preview, Use this PC asks once before saving the local binding
+in the existing Preferences registry. Only that binding permits normal `service
+start --json` and `service stop --json` calls, with argument arrays and no shell.
+Opening an existing workspace does not rescan the installation or reload the page.
+Quit confirms before stopping a running service because the current observation
+does not report active work. Close never stops it; remote registrations never
+claim ownership even on loopback. Existing scheduled sign-in choices are not
+rewritten. Setup uses `--register-installation` with its exact existing Apps-list key.
+The key only selects a record: the app rechecks the installed owner before saving it. An already
+running app accepts this through its existing per-user/session pipe and confirms
+only after saving. Repeated setup preserves the selected computer, name,
+credentials and pending start/stop intent. Registration opens no workspace or
+service; a separate ordinary launch may do so. `--background` observes status and
+shows the tray without starting a deliberately stopped service. The installed
+owner can use `--background-installation` with its exact key to combine that
+registration and passive startup in one process. Sign-in policy
+remains with the installed service owner; no second task or startup list is used.
+
+A pending start/stop is saved before invocation and retained when completion is
+uncertain. Reopening checks the exact owner's state rather than replaying it.
+Only authenticated ready health settles Start; the canonical stopped state settles
+Stop. A refusal before process creation clears only that unissued intent. A timeout
+never kills the service or launcher tree. This is client correlation, not a second
+service controller, updater or task registration owner. Actual installed-service
+and signed consumer qualification remain separate from simulated lifecycle tests.
+If service state cannot be confirmed, Quit offers an explicit app-only exit with
+the remaining service outcome stated. It retains the pending intent and checks it
+on the next launch; closing the client never manufactures a successful service stop.
 
 ### Shared display receipts
 

@@ -1,42 +1,28 @@
-# Amplifier for Windows
+# Amplifier on Windows
 
-Direction: user-authorized Windows client, November 16, 2026. This direction is
-not evidence of a qualified Windows release.
+Amplifier is one application: the native workspace, its tray menu and optional
+Tempo share the same registered-computer list. The common product direction lives
+in [Amplifier](https://github.com/microsoft/amplifier/tree/main/docs/product).
+These Windows choices refine that direction; implementation is not delivery evidence.
 
-Amplifier is the application; Tempo is its optional floating companion. Reach
-the same host-owned work through the system tray, notifications, quick replies,
-and Tempo. The first workspace opens the existing web/PWA application. A future
-embedded workspace must preserve the shared client experience and use a narrow,
-trusted-origin native bridge. There is no second agent runtime in this client.
+Open the host-served web client in WebView2. Each registered computer/account has
+its own persistent sign-in session. Existing browser profiles and chat-pairing
+tokens are never copied into it. Open another computer or exact chat without
+replacing an unfinished window. Repeated ordinary opens bring its existing window
+forward without reloading. External websites open in the person's default browser.
 
-Start with the Mac client's established multi-service and companion experience:
-six avatars, clear/dark artwork, semantic activity indications, canonical attention,
-optional service grouping, stable scroll/resize anchoring, shared dismissal, and
-visible/hidden/hover notices. Reuse approved artwork; use Windows controls,
-credentials, accessibility, notification and installation mechanisms.
+Windows 11 is the supported desktop target. New users start with Tempo hidden.
+Existing preferences remain unchanged. New local installations enable their
+managed service at sign-in; remote-only use starts no local service.
 
-Minimize the actions needed to reach a result without overwhelming the interface.
-Meaningful authorization and target selection justify an extra action. Passive
-hover, scroll, drag and collapse leave keyboard focus with the previous app.
-Explicitly opening a chat, composer or settings changes focus deliberately.
+Close keeps the app and service running. Quit ends the native app and only its
+managed local service, with a meaningful choice if work is active. Remote services
+remain independent. Lifecycle operations belong to the installed service owner,
+not the browser, chat pairing, a URL, or another controller.
 
-Keep registration, commands and presentation scoped to the exact service. Reading
-attention in the workspace clears its desktop representation through host facts.
-Hiding Tempo does not disconnect or cancel accepted work. Quitting stops this
-client's polling. Chat approval gives no local browser or desktop execution rights.
-
-Signed installation, update recovery, real Windows focus and accessibility, and
-host compatibility require their own evidence. Mac acceptance is inspiration and
-source provenance, not Windows qualification. Public release waits for those gates.
-
-## Shared observation and dismissal direction (2026-11-16)
-
-User-approved direction: consume one generalized, permission-aware observation
-contract and retire the temporary companion adapter after coordinated cutover.
-Dismissal belongs to the owning account on each service and is shared across its
-approved clients. Dismissing an observed update hides that exact state everywhere;
-a subsequent response or activity incarnation can appear again. Dismissal does
-not acknowledge unread content, answer questions, approve work or stop execution.
-Display preferences (avatar, size, grouping, visibility and placement) remain local.
-Independent services remain independent authorities; this is not account federation.
-Implementation, qualification and deployed cutover are tracked separately.
+The workspace, installer registration and manual Use this PC connection all use
+the existing installer record and normal service commands. Setup can register its
+exact completed installation without another confirmation; existing preferences
+and uncertain operations are preserved. Background launch observes the service
+without starting it. Integrated delivery and actual hardware acceptance remain
+unqualified until tested with the selected installer.

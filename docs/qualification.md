@@ -11,6 +11,7 @@ scripts/requirements.txt prepare lossless APNG frames.
 ```powershell
 ./scripts/build.ps1
 & ./.artifacts/preview-win-x64/Amplifier.exe --self-test
+& ./.artifacts/preview-win-x64/Amplifier.exe --workspace-self-test
 & ./.artifacts/preview-win-x64/Amplifier.exe --preview
 ```
 
@@ -22,7 +23,8 @@ submission, and uses a separate mutex/settings directory. It does not run at log
 Quit from its tray menu. This is the safe visual-review entry point.
 
 The ordinary executable uses a different settings directory and supports explicit
-restricted chat pairing. It remains an unqualified development path. Neither mode
+normal workspace login and optional restricted Tempo pairing. It remains a
+development path until the complete signed installation is qualified. Neither mode
 contains a browser/desktop task executor or host credentials in navigation.
 
 ## Implemented and source-tested
@@ -46,12 +48,12 @@ contains a browser/desktop task executor or host credentials in navigation.
   release. HTTP fixtures prove client logic, not actual service integration.
 - Windows interactive focus/drag/click/resize/scroll, mixed-DPI displays, screen
   edges, taskbar placement, sleep/resume, Narrator, keyboard and reduced motion.
-- Native actionable notifications, duplicate-activation handling and warm browser
-  handoff; no claim that opening a URL reuses an existing PWA window.
+- Native actionable notifications, installed shortcut activation, real host sign-in
+  and foreground reuse of exact chat destinations.
 - Composer new-chat creation and durable editable drafts; current composer targets
   existing observed chats and saves send intent before delivery.
 - Broader tool-action coverage beyond bounded host-provided display summaries.
-- Stable application/notification identity, opt-in startup, signed installer and
+- Stable application/notification identity, preference-preserving service startup, signed installer and
   signed update delivery, including exact-artifact clean install/upgrade/uninstall.
 - Windows signing/publisher identity and protected publication workflow. No Mac
   signing credential is suitable for or copied into this repository.
@@ -64,14 +66,26 @@ own actual runtime qualification even though a publish target is available.
 
 Core checks cover stable Mac-compatible attention tiers, pinned notices outside
 active sessions, unread/working deduplication, size defaults, bounded preview
-revalidation, raw-tool exclusion, and exact-origin PWA launch arguments. Native
+revalidation and raw-tool exclusion. Native
 Windows 11 synthetic-window checks exercise actual wheel delivery through gaps at all
 three sizes, no outside capture, retained row anchor and foreground focus, and
 visibility-mode changes preserving size/expansion. These checks use synthetic
-windows and no service writes. The installed Edge PWA was launched twice through
-the candidate: its window handle and total Edge window count stayed unchanged.
-That establishes warm root-workspace reuse, not a full browser/profile or deep-link
-acceptance matrix. Other origins without an installed PWA retain browser fallback.
+windows and no service writes. Historical PWA-launch qualification does not transfer to the new WebView2 workspace.
+
+`--workspace-self-test` opens only synthetic loopback pages in a unique temporary
+user directory. It exercises real WebView2 rendering, separate account storage,
+same-registration session sharing, same-window computer switching with both
+drafts retained, repeated opens, exact chat reuse, current-user named-pipe activation and owned profile cleanup. It never uses
+saved computer credentials or operates a service. The ordinary Windows build job
+retains its finite result; this is distinct from physical sign-in/installer evidence.
+Core checks also cover exact removed-target refusal, URI/scheme boundaries, session
+binding, activation parsing, new-user-only Tempo defaults, exact installed-owner
+observation and uncertain start/stop retention. The native check uses a simulated
+service command owner for consent, saved intent, no replay after reload, and
+remote-only isolation. Installer cases exercise acknowledgment after save, repeated
+registration, changed-installation refusal, preference and uncertain-operation
+preservation, and background launch leaving a stopped service stopped. These
+remain simulated service checks, not real Windows installation qualification.
 
 The Mac context-menu equivalent is independently qualified and released by its
 canonical repository; no Windows result is represented as Mac acceptance.

@@ -19,7 +19,7 @@ internal sealed class SettingsWindow : Window
     private readonly TextBox address = new() { MinWidth = 340 };
     private readonly TextBox name = new() { MinWidth = 340 };
     private readonly TextBlock pairingStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
-    private readonly Button connect = new() { Content = "Connect in browser", Padding = new Thickness(16, 8, 16, 8) };
+    private readonly Button connect = new() { Content = "Open Amplifier", Padding = new Thickness(16, 8, 16, 8) };
     private readonly List<AvatarVisual> previews = new();
     private CancellationTokenSource? pairing;
     private bool closed;
@@ -77,10 +77,16 @@ internal sealed class SettingsWindow : Window
         tabs.Items.Add(new TabItem { Header = "Tempo", Content = tempo });
 
         var connection = new StackPanel { Margin = new Thickness(22) };
-        connection.Children.Add(new TextBlock { Text = "Your Amplifier services", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });connection.Children.Add(serviceList);
-        connection.Children.Add(new TextBlock { Text = "Add a service", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
-        connection.Children.Add(new Label { Content = "Service address", Target = address });connection.Children.Add(address);
-        AutomationProperties.SetName(address, "Amplifier service address");
+        if (!owner.Preview && owner.Preferences.LocalInstallation == null)
+        {
+            var usePC = new Button { Content = "Use this PC", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 0, 18) };
+            usePC.Click += async (_, _) => { usePC.IsEnabled = false; try { await owner.UseThisPC(); if (owner.Preferences.LocalInstallation != null) usePC.Visibility = Visibility.Collapsed; } catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); } finally { usePC.IsEnabled = true; } };
+            connection.Children.Add(usePC);
+        }
+        connection.Children.Add(new TextBlock { Text = "Your computers", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });connection.Children.Add(serviceList);
+        connection.Children.Add(new TextBlock { Text = "Add a computer", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
+        connection.Children.Add(new Label { Content = "Amplifier address", Target = address });connection.Children.Add(address);
+        AutomationProperties.SetName(address, "Amplifier address");
         connection.Children.Add(new Label { Content = "Name (optional)", Target = name });connection.Children.Add(name);
         AutomationProperties.SetName(name, "Service name");
         connection.Children.Add(pairingStatus);
@@ -88,13 +94,13 @@ internal sealed class SettingsWindow : Window
         var cancel = new Button { Content = "Cancel", Margin = new Thickness(8, 0, 0, 0) };cancel.Click += (_, _) => pairing?.Cancel();actions.Children.Add(cancel);connection.Children.Add(actions);
         connect.IsEnabled = !owner.Preview;
         if (owner.Preview) pairingStatus.Text = "Connections are disabled in this isolated animation preview.";
-        connect.Click += async (_, _) => await PairAsync();
-        tabs.Items.Add(new TabItem { Header = "Connections", Content = new ScrollViewer { Content = connection } });
+        connect.Click += (_, _) => Act(() => { owner.AddComputer(new Endpoint(address.Text), name.Text); address.Clear(); name.Clear(); });
+        tabs.Items.Insert(0, new TabItem { Header = "Computers", Content = new ScrollViewer { Content = connection } });
 
-        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier for Windows · development preview\n\nThis native client observes and replies to host-owned chats. It does not install a server or grant browser/desktop control.\n\nWindows notification activation, signed installation, update delivery, accessibility and real-device acceptance are release gates still under development." };
+        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier · development preview\n\nOpen your computers in separate windows. Each computer has its own sign-in. Enable Tempo for optional desktop notices.\n\nThis preview connects to existing Amplifier services. Use this PC connects to its existing installed service. Signed integrated installation, notifications and physical-device acceptance are not yet qualified." };
         tabs.Items.Add(new TabItem { Header = "About", Content = about });
         owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;foreach (var art in previews) art.Dispose(); };
-        LoadPreviews();UpdateServices();if (owner.Preferences.Services.Count == 0) tabs.SelectedIndex = 2;
+        LoadPreviews();UpdateServices();tabs.SelectedIndex = 0;
     }
     private void Toggle(Panel panel, string label, bool initial, Action<bool> update)
     {
@@ -112,23 +118,50 @@ internal sealed class SettingsWindow : Window
     private string renderedServices = "";
     private void UpdateServices()
     {
-        var value = string.Join("|", owner.Preferences.Services.Select(x => x.Id + x.Name + x.Paused + owner.Status(x.Id)));
+        var value = owner.Preferences.PreferredId + string.Join("|", owner.Preferences.Services.Select(x => x.Id + x.Name + x.Paused + x.HostIdentity + owner.Status(x.Id)));
         if (renderedServices == value) return;renderedServices = value;serviceList.Children.Clear();
         foreach (var registration in owner.Preferences.Services)
         {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-            var forget = new Button { Content = "Forget", Margin = new Thickness(8, 0, 0, 0) };forget.IsEnabled = !owner.Preview;forget.Click += (_, _) => Act(() => owner.Forget(registration));DockPanel.SetDock(forget, Dock.Right);row.Children.Add(forget);
-            var pause = new Button { Content = registration.Paused ? "Resume" : "Disconnect", Margin = new Thickness(8, 0, 0, 0) };pause.IsEnabled = !owner.Preview;pause.Click += (_, _) => Act(() => owner.Pause(registration));DockPanel.SetDock(pause, Dock.Right);row.Children.Add(pause);
-            row.Children.Add(new TextBlock { Text = registration.Label + "\n" + owner.Status(registration.Id), VerticalAlignment = VerticalAlignment.Center });serviceList.Children.Add(row);
+            var row = new StackPanel { Margin = new Thickness(0, 4, 0, 12) };
+            row.Children.Add(new TextBlock { Text = registration.Label + (owner.Preferences.PreferredId == registration.Id ? " · Preferred" : ""), FontWeight = FontWeights.SemiBold });
+            row.Children.Add(new TextBlock { Text = registration.Address + "\n" + owner.Status(registration.Id), TextWrapping = TextWrapping.Wrap });
+            var actions = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };row.Children.Add(actions);
+            void Action(string label, Action action)
+            {
+                var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), IsEnabled = !owner.Preview };
+                button.Click += (_, _) => Act(action); actions.Children.Add(button);
+            }
+            Action("Open", () => owner.OpenComputer(registration.Id));
+            Action("New window", () => owner.OpenComputer(registration.Id, newWindow: true));
+            var more = new Button { Content = "More", Margin = new Thickness(0, 0, 6, 6), IsEnabled = !owner.Preview };
+            var menu = new ContextMenu(); more.ContextMenu = menu; more.Click += (_, _) => { menu.PlacementTarget = more; menu.IsOpen = true; }; actions.Children.Add(more);
+            void MenuAction(string label, Action action)
+            { var item = new MenuItem { Header = label }; item.Click += (_, _) => Act(action); menu.Items.Add(item); }
+            MenuAction("Use for new windows", () => owner.Prefer(registration));
+            MenuAction("Rename…", () => Rename(registration));
+            if (registration.HostIdentity == null) MenuAction("Enable Tempo…", async () => await PairAsync(registration));
+            else MenuAction(registration.Paused ? "Connect Tempo" : "Disconnect Tempo", () => owner.Pause(registration));
+            MenuAction("Forget…", () => owner.Forget(registration));
+            serviceList.Children.Add(row);
         }
     }
     private static void Act(Action action) { try { action(); } catch (Exception e) { MessageBox.Show(e.Message, "Amplifier"); } }
-    private async Task PairAsync()
+    private void Rename(Registration registration)
+    {
+        var input = new TextBox { Text = registration.Name, MaxLength = 100, Margin = new Thickness(0, 0, 0, 14) };
+        AutomationProperties.SetName(input, "Computer name");
+        var panel = new StackPanel { Margin = new Thickness(22) }; panel.Children.Add(new Label { Content = "Computer name", Target = input }); panel.Children.Add(input);
+        var dialog = new Window { Owner = this, Title = "Rename computer", Content = panel, Width = 360, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var save = new Button { Content = "Save", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(16, 6, 16, 6) };
+        save.Click += (_, _) => { owner.Rename(registration, input.Text); dialog.Close(); }; panel.Children.Add(save);
+        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); }; dialog.ShowDialog();
+    }
+    private async Task PairAsync(Registration registration)
     {
         pairing?.Cancel();pairing = new CancellationTokenSource();var active = pairing;connect.IsEnabled = false;
         try
         {
-            var endpoint = new Endpoint(address.Text);var label = name.Text;
+            var endpoint = new Endpoint(registration.Address);var label = registration.Name;
             using var transport = new HostTransport(endpoint);var client = new PairingClient(transport);
             var request = await client.BeginAsync(active.Token);
             if (closed || pairing != active) return;
@@ -136,9 +169,8 @@ internal sealed class SettingsWindow : Window
             owner.Open(endpoint.Resource(request.VerificationPath));
             var token = await client.CompleteAsync(request, active.Token);
             if (closed || pairing != active) return;
-            await owner.RegisterAsync(endpoint, label, token, active.Token);
-            pairingStatus.Text = "Connected. Browser and desktop execution remain separate permissions.";
-            address.Clear();name.Clear();
+            await owner.RegisterAsync(endpoint, label, token, active.Token, registration.Id);
+            pairingStatus.Text = "Tempo connected. Show Tempo from the Amplifier tray menu.";
         }
         catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "Connection request canceled or expired. Saved services are unchanged."; }
         catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }

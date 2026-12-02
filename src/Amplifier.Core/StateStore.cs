@@ -4,10 +4,12 @@ namespace Amplifier.Core;
 
 public sealed class Preferences
 {
+    public static Preferences ForNewUser() => new() { HideTempo = true };
     public int Version { get; set; } = 1;
     public string ClientId { get; set; } = Guid.NewGuid().ToString("N");
     public List<Registration> Services { get; set; } = [];
     public string? PreferredId { get; set; }
+    public LocalInstallation? LocalInstallation { get; set; }
     public string Shape { get; set; } = "relay";
     public string Finish { get; set; } = "clear";
     public string Palette { get; set; } = "blue";

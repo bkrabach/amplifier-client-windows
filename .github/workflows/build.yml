@@ -45,12 +45,35 @@ jobs:
           Get-Content $receipt
       - name: Package unsigned development build
         shell: pwsh
-        run: Compress-Archive -Path .artifacts/preview-win-x64/* -DestinationPath .artifacts/amplifier-windows-preview-x64.zip
+        run: |
+          ./scripts/native-manifest.ps1 -Runtime win-x64 -ClientDirectory .artifacts/preview-win-x64 -OutputDirectory .artifacts
+          Compress-Archive -Path .artifacts/preview-win-x64/* -DestinationPath .artifacts/amplifier-windows-preview-x64.zip
+      - name: Native workspace, isolated sessions and activation
+        shell: pwsh
+        run: |
+          $process = Start-Process .artifacts/preview-win-x64/Amplifier.exe -ArgumentList '--workspace-self-test' -PassThru
+          if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'Workspace checks timed out' }
+          if ($process.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace-failure.txt"; throw 'Workspace checks failed' }
+          Copy-Item "$env:LOCALAPPDATA/Microsoft/Amplifier for Windows Preview/native-checks/workspace.json" .artifacts/workspace-checks.json
+          Get-Content .artifacts/workspace-checks.json
+      - name: Windows ARM64 compile only
+        run: dotnet build src/Amplifier.Windows/Amplifier.Windows.csproj -c Release -r win-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-windows-preview-x64
           path: |
             .artifacts/amplifier-windows-preview-x64.zip
             .artifacts/native-checks.json
+            .artifacts/workspace-checks.json
+            .artifacts/client-manifest.json
+            .artifacts/webview2-manifest.json
+            .artifacts/MicrosoftEdgeWebview2Setup.exe
           retention-days: 7
           if-no-files-found: error
+      - name: Retain failed workspace evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: workspace-failure
+          path: ~/AppData/Local/Microsoft/Amplifier for Windows Preview/native-checks/workspace*.txt
+          retention-days: 7
