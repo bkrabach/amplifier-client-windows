@@ -293,7 +293,8 @@ internal static class WorkspaceChecks
                             viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A'};
                           adapter.postMessage(window.lastHeaderLayout);
                         }
-                        addEventListener('amplifier-window-changed', header); header();
+                        addEventListener('amplifier-window-changed', header);
+                        addEventListener('resize', header); header();
                         </script></body></html>
                         """;
                     var response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);

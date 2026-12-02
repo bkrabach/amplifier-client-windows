@@ -60,6 +60,7 @@ internal sealed class WorkspaceChrome : IDisposable
 
     public void Accept(WindowPresentationMessage layout, double zoom, bool overlay)
     {
+        if (!layout.CurrentViewport) { dragRegions = Array.Empty<WindowRect>(); return; }
         dragRegions = layout.DragRegions; scale = zoom;
         if (layout.Background is { } rgb)
         {
@@ -75,6 +76,10 @@ internal sealed class WorkspaceChrome : IDisposable
             GlassFrameThickness = new Thickness(0, Math.Max(36, SystemParameters.CaptionHeight), 0, 0),
             CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = true
         } : null);
+        // HwndSource calls the newest hook first. WindowChrome installs its
+        // blanket non-client hit test above ours, so restore the bounded web
+        // regions ahead of it; unhandled borders still fall through to WPF.
+        source?.RemoveHook(HitTest); source?.AddHook(HitTest);
         Changed?.Invoke();
     }
     public void Reset()

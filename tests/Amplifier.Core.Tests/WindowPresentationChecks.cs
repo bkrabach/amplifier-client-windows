@@ -28,9 +28,18 @@ internal static class WindowPresentationChecks
             foreach (var rect in new[] { Rect(-1), Rect(y: -1), Rect(width: 0), Rect(height: 0), Rect(999, width: 5), Rect(y: 35, height: 10), Rect(y: 700) })
                 Assert(Read(Layout([rect])) == null);
             Assert(Read(Layout(Enumerable.Repeat(Rect(), 65).ToArray())) == null);
-            Assert(Read(Layout().Replace("\"width\":1200", "\"width\":800")) == null);
+            var resized = Read(Layout().Replace("\"width\":1200", "\"width\":800"));
+            Assert(resized is { CurrentViewport: false, DragRegions.Count: 0, Background: null });
             Assert(WindowPresentation.Read(Layout([]), 7, 1200, 800, null) is not null);
             Assert(WindowPresentation.Read(Layout(), 7, 1200, 800, null) == null);
+        });
+        Check("a delayed viewport is inert without discarding the current document", () => {
+            var delayed = WindowPresentation.Read(Layout([Rect(width: 900)]), 7, 800, 600, new(0, 0, 650, 36));
+            Assert(delayed is { CurrentViewport: false, DragRegions.Count: 0, Background: null });
+            Assert(Read(Layout()) is { CurrentViewport: true, DragRegions.Count: 1 });
+            Assert(Read(Layout(background: "url(file:///private)").Replace("\"width\":1200", "\"width\":800")) == null);
+            Assert(Read(Layout([Rect(width: 1500)]).Replace("\"width\":1200", "\"width\":800")) == null);
+            Assert(Read(Layout().Replace("\"width\":1200", "\"width\":0")) == null);
         });
         Check("native theme and parser reject unbounded or executable data", () => {
             foreach (var color in new object[] { "red", "#abc", "#00000000", "url(file:///private)", "#12345Z", 4 })
