@@ -203,14 +203,20 @@ internal static class WorkspaceChecks
                 var captionResult = DwmGetWindowAttribute(handle, 5, out var buttons, Marshal.SizeOf<NativeRect>());
                 var measured = GetWindowRect(handle, out var outer);
                 string? page = null;
+                string? engineViewport = null;
                 if (view?.CoreWebView2 != null)
-                    try { page = await view.CoreWebView2.ExecuteScriptAsync("JSON.stringify({state:window.amplifierWindow?.getState?.(),lastLayout:window.lastHeaderLayout,width:innerWidth,height:innerHeight})"); }
+                    try
+                    {
+                        page = await view.CoreWebView2.ExecuteScriptAsync("JSON.stringify({state:window.amplifierWindow?.getState?.(),lastLayout:window.lastHeaderLayout,width:innerWidth,height:innerHeight})");
+                        engineViewport = await view.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.getLayoutMetrics", "{}");
+                    }
                     catch (Exception diagnosis) { page = diagnosis.GetType().Name; }
                 File.WriteAllText(Path.Combine(resultDirectory, "workspace-presentation.txt"), JsonSerializer.Serialize(new {
                     integrated = window.IntegratedHeader, window.IsVisible, window.WindowState,
                     captionResult, buttons = new { buttons.Left, buttons.Top, buttons.Right, buttons.Bottom },
                     measured, outer = new { outer.Left, outer.Top, outer.Right, outer.Bottom },
-                    view = view == null ? null : new { view.ActualWidth, view.ActualHeight, view.IsLoaded, view.ZoomFactor }, page
+                    workArea = new { SystemParameters.WorkArea.Width, SystemParameters.WorkArea.Height },
+                    view = view == null ? null : new { view.ActualWidth, view.ActualHeight, view.IsLoaded, view.ZoomFactor }, page, engineViewport
                 }, new JsonSerializerOptions { WriteIndented = true }));
             }
         }

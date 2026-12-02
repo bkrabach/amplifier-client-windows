@@ -75,7 +75,10 @@ internal sealed class WorkspaceWindow : Window
     public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination)
     {
         this.owner = owner; this.manager = manager;
-        Width = 1200; Height = 820; MinWidth = 480; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        MinWidth = 480; MinHeight = 360;
+        Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
+        Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = pages;
         chrome = new WorkspaceChrome(this, () => ShowComputers(), ShowCommands);
         chrome.Changed += () => current?.RefreshPresentation();
