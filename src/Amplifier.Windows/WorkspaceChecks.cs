@@ -22,6 +22,33 @@ namespace Amplifier.Windows;
 /// Disposable loopback pages and a unique user directory. Never connects to a saved computer.
 internal static class WorkspaceChecks
 {
+    private sealed record FocusSnapshot(bool targetActive, bool targetVisible, bool targetMinimized, string foregroundRelation);
+    private sealed record FocusPrecondition(string phase, bool? activateReturned, string completion,
+        FocusSnapshot before, FocusSnapshot? immediate, FocusSnapshot final);
+    private static FocusSnapshot? Focus(WorkspaceWindow window)
+    {
+        try
+        {
+            var active = window.IsActive; var visible = window.IsVisible;
+            var minimized = window.WindowState == WindowState.Minimized;
+            var relation = "unknown";
+            try
+            {
+                var foreground = GetForegroundWindow();
+                if (foreground == 0) relation = "none";
+                else if (foreground == new WindowInteropHelper(window).Handle) relation = "target";
+                else if (GetWindowThreadProcessId(foreground, out var process) != 0)
+                    relation = process != (uint)Environment.ProcessId ? "other-process"
+                        : Windows().Any(owned => new WindowInteropHelper(owned).Handle == foreground)
+                            ? "other-owned-workspace" : "other-owned-window";
+            }
+            catch (Exception) { /* An unavailable native observation stays unknown. */ }
+            return new(active, visible, minimized, relation);
+        }
+        catch (Exception) { return null; } // Diagnostics must not replace the original failure.
+    }
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
     private static void Require(bool value, string name) { if (!value) throw new InvalidDataException(name); }
     private static async Task Until(Func<bool> complete, [CallerArgumentExpression("complete")] string condition = "")
     {
@@ -79,6 +106,7 @@ internal static class WorkspaceChecks
         // HTTPS/pipe validation is covered separately, never disabled for a trial.
         var local = new SyntheticInstalledService { Origin = origin, EntryPage = entryPage };
         Exception? failure = null;
+        FocusPrecondition? focusPrecondition = null;
         var cleaned = false;
         try
         {
@@ -132,7 +160,25 @@ internal static class WorkspaceChecks
             await owner.SwitchComputer(firstWindow, other.Id);
             Require(await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"", "Switching back reloaded the second draft.");
             await owner.SwitchComputer(firstWindow, first.Id);
-            firstWindow.BringForward(); await Until(() => firstWindow.IsActive);
+            var focusBefore = Focus(firstWindow);
+            bool? activateReturned = null;
+            FocusSnapshot? focusImmediate = null;
+            var focusCompletion = "exception";
+            try
+            {
+                activateReturned = firstWindow.BringForward();
+                focusImmediate = Focus(firstWindow);
+                try { await Until(() => firstWindow.IsActive); }
+                catch (TimeoutException) { focusCompletion = "timeout"; throw; }
+                focusCompletion = "active";
+            }
+            finally
+            {
+                var focusFinal = Focus(firstWindow);
+                if (focusBefore != null && focusFinal != null && (activateReturned == null || focusImmediate != null))
+                    focusPrecondition = new("before-warm-native-activation", activateReturned, focusCompletion,
+                        focusBefore, focusImmediate, focusFinal);
+            }
             await owner.ActivateNative(new(new()));
             Require(Windows().Length == 2 && firstWindow.RegistrationId == first.Id && firstWindow.IsActive
                 && ReferenceEquals(await Ready(firstWindow), firstView),
@@ -282,6 +328,7 @@ internal static class WorkspaceChecks
             File.WriteAllText(Path.Combine(resultDirectory, "workspace.json"), JsonSerializer.Serialize(new {
                 passed = failure == null && cleaned, realWebView2 = true, serverStopped = true, windowsClosed = Windows().Length == 0,
                 privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
+                focusPrecondition,
                 syntheticLocalLifecycle = failure == null,
                 syntheticLocalEntryNavigation = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,

@@ -190,10 +190,10 @@ internal sealed class WorkspaceWindow : Window
         computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", owner.OpenSettings);
         current.RefreshPresentation(selected?.Label);
     }
-    public void BringForward()
+    public bool BringForward()
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Show(); Activate();
+        Show(); return Activate();
     }
 }
 
