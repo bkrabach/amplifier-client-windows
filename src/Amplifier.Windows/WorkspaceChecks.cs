@@ -155,7 +155,8 @@ internal static class WorkspaceChecks
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 4);
             var reopened = await Ready(Windows().Last());
             Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
-            Require(local.Observations == 0 && local.Changes == 0, "Loopback web registrations inferred local service ownership.");
+            Require(local.Observations == 0 && local.Changes == 0 && local.Entries == 0,
+                "Loopback web registrations inferred local service or sign-in ownership.");
             local.Available = true;
             var beforeCount = owner.Preferences.Services.Count;
             var preferred = owner.Preferences.PreferredId;
@@ -197,12 +198,37 @@ internal static class WorkspaceChecks
             currentWindow.BringForward(); await Until(() => currentWindow.IsActive);
             var currentComputer = currentWindow.RegistrationId;
             owner.OpenDefault();
-            Require(local.Observations == observations && local.Changes == 0
+            Require(local.Observations == observations && local.Changes == 0 && local.Entries == 0
                 && Windows().Length == windowCount && currentWindow.RegistrationId == currentComputer,
                 "Warm activation checked or started the preferred local service.");
             owner.Prefer(owner.Preferences.Services.Single(x => x.Id == preferred));
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
+            var localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+            var localDestination = new Uri(managed.Origin + "/?chat=owned%26chat#message-two");
+            var entry = await owner.LocalWorkspaceEntry(localComputer, localDestination);
+            Require(entry != null && LocalBrowserEntry.HasTicket(entry) && local.Entries == 1
+                && local.LastDestination == localDestination && local.Changes == 1,
+                "Local entry did not use its exact installed owner and captured destination.");
+            Require(await owner.LocalWorkspaceEntry(first, new Endpoint(first.Address).Origin) == null && local.Entries == 1,
+                "A remote registration requested local owner sign-in.");
+            local.PendingEntry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var issued = owner.LocalWorkspaceEntry(localComputer, localDestination);
+            var bound = owner.Preferences.LocalInstallation;
+            owner.Preferences.LocalInstallation = bound! with { PendingAction = "stop" };
+            local.PendingEntry.SetResult(entry!);
+            var entryRefused = false;
+            try { await issued; } catch (InvalidOperationException) { entryRefused = true; }
+            owner.Preferences.LocalInstallation = bound; local.PendingEntry = null;
+            Require(entryRefused && local.Entries == 2, "A late sign-in entry survived a changed local binding.");
+            local.FailEntry = true;
+            var unconfirmedEntry = false;
+            try { await owner.LocalWorkspaceEntry(localComputer, localDestination); }
+            catch (IOException) { unconfirmedEntry = true; }
+            owner.OpenDefault();
+            Require(unconfirmedEntry && local.Entries == 3 && local.Changes == 1,
+                "An uncertain sign-in request was replayed by ordinary warm activation.");
+            local.FailEntry = false;
             var asked = false;
             Require(!await owner.PrepareQuit(() => { asked = true; return false; }) && asked && local.Changes == 1, "Quit ignored the person's choice.");
             Require(await owner.PrepareQuit(() => true) && local.Changes == 2, "Confirmed Quit did not use normal service stop.");
@@ -270,11 +296,14 @@ internal static class WorkspaceChecks
     }
     private sealed class SyntheticInstalledService : IInstalledLocalService
     {
-        public int Observations, Changes;
+        public int Observations, Changes, Entries;
         public bool Available;
         public string Root = @"C:\Owned-fixture";
         public string State = "stopped";
         public bool LoseNextReply;
+        public bool FailEntry;
+        public Uri? LastDestination;
+        public TaskCompletionSource<Uri>? PendingEntry;
         public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
             ? [new("AmplifierUnified-0123456789abcdef", Root, Root + @"\bin\amplifier-unified.exe")]
             : throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
@@ -290,6 +319,13 @@ internal static class WorkspaceChecks
             if (installation.PendingAction != action) throw new InvalidDataException("Service intent must be saved before an effect.");
             if (LoseNextReply) { LoseNextReply = false; throw new IOException("Synthetic uncertain result."); }
             State = action == "start" ? "running" : "stopped"; return Task.CompletedTask;
+        }
+        public Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
+        {
+            Entries++; LastDestination = destination;
+            if (FailEntry) throw new IOException("Synthetic unconfirmed entry.");
+            if (PendingEntry != null) return PendingEntry.Task;
+            return Task.FromResult(new Uri(installation.Origin + "/login#ticket=" + new string('a', 43)));
         }
     }
     private static async Task Serve(TcpListener listener, CancellationToken stop)

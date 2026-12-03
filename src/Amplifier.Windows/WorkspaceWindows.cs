@@ -212,6 +212,8 @@ internal sealed class WorkspaceView : IDisposable
     private bool updatingPresentation;
     private bool refreshAgain;
     private bool suspendingPresentation;
+    private Uri? pendingEntry;
+    private bool enteringLocal;
     private long revision;
     private string? lastPresentation;
     private WindowRect? titleArea;
@@ -258,6 +260,14 @@ internal sealed class WorkspaceView : IDisposable
             core.NavigationStarting += (_, e) =>
             {
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)) { e.Cancel = true; return; }
+                if (LocalBrowserEntry.HasTicket(target))
+                {
+                    var issuedHere = !e.IsRedirected && pendingEntry?.AbsoluteUri == target.AbsoluteUri;
+                    pendingEntry = null;
+                    if (!issuedHere) { e.Cancel = true; return; }
+                    SuspendPresentation(); documentReady = false;
+                    return;
+                }
                 var route = WorkspacePolicy.Classify(endpoint, target);
                 if (route == WorkspaceNavigation.Inside) { SuspendPresentation(); documentReady = false; return; }
                 e.Cancel = true;
@@ -266,7 +276,9 @@ internal sealed class WorkspaceView : IDisposable
             };
             core.SourceChanged += (_, _) =>
             {
-                if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target) && WorkspacePolicy.Classify(endpoint, target) == WorkspaceNavigation.Inside)
+                if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target)
+                    && WorkspacePolicy.Classify(endpoint, target) == WorkspaceNavigation.Inside
+                    && !(enteringLocal && LocalBrowserEntry.IsEntryRoute(target)))
                     Destination = target;
             };
             // CoreWebView2's event is top-level only. No frame message receivers or host objects.
@@ -284,21 +296,40 @@ internal sealed class WorkspaceView : IDisposable
             };
             core.NavigationCompleted += (_, e) =>
             {
-                if (e.IsSuccess) { notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation(); }
+                if (e.IsSuccess)
+                {
+                    if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target) && !LocalBrowserEntry.IsEntryRoute(target))
+                        enteringLocal = false;
+                    notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation();
+                }
+                else if (enteringLocal)
+                {
+                    pendingEntry = null;
+                    ShowNotice("Amplifier could not confirm sign-in. Close this window and reopen Amplifier. Your saved chats are kept.");
+                }
                 else ShowNotice("Amplifier could not open this computer. Check that it is running and its certificate is trusted.", "Try again", () => core.Navigate(Destination.AbsoluteUri));
             };
             core.ProcessFailed += (_, _) => ShowNotice("This workspace stopped responding. Close this window and reopen Amplifier. Other windows and saved chats are kept.");
-            core.Navigate(Destination.AbsoluteUri);
+            // The browser exists before the owner issues its short-lived entry.
+            // Retained views never reenter initialization or request another one.
+            var entry = await owner.LocalWorkspaceEntry(Registration, Destination);
+            if (disposed) return;
+            pendingEntry = entry; enteringLocal = entry != null;
+            core.Navigate(entry?.AbsoluteUri ?? Destination.AbsoluteUri);
         }
         catch (WebView2RuntimeNotFoundException)
         {
             ShowNotice("Install Microsoft Edge WebView2 Runtime to open Amplifier on this PC.", "Get WebView2", () => owner.Open(new Uri("https://developer.microsoft.com/microsoft-edge/webview2/")));
         }
-        catch (Exception) { if (!disposed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept."); }
+        catch (Exception)
+        {
+            pendingEntry = null;
+            if (!disposed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept.");
+        }
     }
-    public void Back() { if (web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
-    public void Forward() { if (web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
-    public void Reload() => web.CoreWebView2?.Reload();
+    public void Back() { if (!enteringLocal && web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
+    public void Forward() { if (!enteringLocal && web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
+    public void Reload() { if (!enteringLocal) web.CoreWebView2?.Reload(); }
     public void SuspendPresentation()
     {
         revision++; lastPresentation = null; titleArea = null;
@@ -408,5 +439,5 @@ internal sealed class WorkspaceView : IDisposable
         // hide its pixels without removing the bounds behind the notice.
         web.Visibility = Visibility.Hidden; notice.Visibility = Visibility.Visible;
     }
-    public void Dispose() { disposed = true; web.Dispose(); }
+    public void Dispose() { disposed = true; pendingEntry = null; web.Dispose(); }
 }

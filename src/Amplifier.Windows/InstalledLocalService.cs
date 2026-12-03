@@ -19,6 +19,7 @@ internal interface IInstalledLocalService
     IReadOnlyList<InstalledService> Discover();
     Task<LocalServiceObservation> Observe(InstalledService installation, LocalInstallation? expected = null);
     Task Change(LocalInstallation installation, string action);
+    Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination);
 }
 
 internal sealed class ServiceCommandNotStarted(Exception inner) : Exception("Windows could not start the installed Amplifier command.", inner);
@@ -71,7 +72,19 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         catch (Exception error) { throw new ServiceCommandNotStarted(error); }
         await Run(selected, ["service", action, "--json"], TimeSpan.FromSeconds(100), effect: true);
     }
-    private static async Task<string> Run(InstalledService installation, string[] args, TimeSpan limit, bool effect)
+    public async Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
+    {
+        var selected = new InstalledService(installation.RegistryKey, installation.Root, installation.Launcher);
+        var entry = await Run(selected, LocalBrowserEntry.Arguments(installation, destination),
+            TimeSpan.FromSeconds(120), effect: false,
+            reader => LocalBrowserEntry.ReadAsync(reader.BaseStream, installation.Origin));
+        Verify(selected);
+        return entry;
+    }
+    private static Task<string> Run(InstalledService installation, string[] args, TimeSpan limit, bool effect)
+        => Run(installation, args, limit, effect, ReadBounded);
+    private static async Task<T> Run<T>(InstalledService installation, string[] args, TimeSpan limit, bool effect,
+        Func<StreamReader, Task<T>> read)
     {
         try { Verify(installation); }
         catch (Exception error) when (effect) { throw new ServiceCommandNotStarted(error); }
@@ -82,11 +95,11 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         Process process;
         try { process = Process.Start(info) ?? throw new IOException(); }
         catch (Exception error) { throw new ServiceCommandNotStarted(error); }
-        async Task<string> Complete()
+        async Task<T> Complete()
         {
             using (process)
             {
-                var output = ReadBounded(process.StandardOutput); var error = ReadBounded(process.StandardError);
+                var output = read(process.StandardOutput); var error = ReadBounded(process.StandardError);
                 await process.WaitForExitAsync();
                 var text = await output; await error;
                 if (process.ExitCode != 0) throw new IOException("The installed Amplifier command did not confirm completion.");
@@ -97,7 +110,8 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         try { return await completion.WaitAsync(limit); }
         catch (TimeoutException)
         {
-            // Never kill a changing service or replay an uncertain command. Continue draining its pipes.
+            // Never kill or replay an uncertain command. Drain its pipes; a late
+            // sign-in result has no navigation callback and is discarded.
             _ = completion.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
             throw new IOException(effect ? "The service operation is still unconfirmed. Check its status before trying again." : "Amplifier's service status is not available yet.");
         }

@@ -281,6 +281,7 @@ try {
 } finally { Directory.Delete(temp,true); }
 passed += WorkspaceChecks.Run();
 passed += WindowPresentationChecks.Run();
+passed += await LocalBrowserEntryChecks.Run();
 Console.WriteLine($"{passed} focused checks passed.");
 sealed class TestFailure(string message):Exception(message);
 sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> handle):HttpMessageHandler
