@@ -68,7 +68,9 @@ Each window retains its visited computer views in memory; this is rendering
 state, not another computer registry. The Computers menu switches that window to
 the chosen view without reloading either page or losing drafts. Explicit New
 window stays separate. An exact chat reuses a matching retained view, or creates a
-new window; default opening resumes an existing view without navigating. Changing preferred computer
+new window; default opening brings the most recently active workspace forward without
+selecting a computer, navigating or checking its service. The preferred computer applies
+when no workspace is open or when a new window is explicitly requested. Changing preferred computer
 never changes an existing window. Forget asks before closing that computer's views;
 its saved replies and private session data are retained, never retargeted.
 
@@ -119,10 +121,30 @@ reports that the runtime is absent; a compile does not qualify installation.
 `InstalledLocalService` discovers the existing current-user Windows uninstall
 record, named `AmplifierUnified-<identity>` and owned by `windows_consumer_shell`.
 It accepts that owner's exact product name and InstallLocation, then calls only
-`<root>/bin/amplifier-unified.exe --consumer-setup-observe`. The installed command
+the bound `<root>/bin/amplifier-unified.exe`. `--consumer-setup-observe`
 validates the private payload, service registration and authenticated health. Its
 root/launcher, home and HTTPS origin must match the saved binding on later reads.
 No path from a web server or companion observation becomes an executable.
+
+After initializing a new local WebView2 view, the client asks that same installed
+command for `--data-dir <bound home> open --native-json --next <relative destination>`
+through redirected child pipes. The existing host owner supplies one browser-entry
+grant after its private-leaf, same-account and running-instance checks. The native
+client requires exit 0 and exactly one JSON object of at most 4 KiB, schema 1, with
+the exact saved HTTPS loopback origin and `/login#ticket=<grant>`. The relative
+destination retains its path, query and fragment through the host's existing
+validated next-page behavior; a numeric transport address is never rewritten into
+the saved browser origin by the client.
+
+The entry is navigated once in its intended view and is never saved as Destination,
+in preferences, in activation messages, or in errors/logs. The ordinary login page
+removes the fragment and redeems the grant into its own secure session cookie;
+first-use password setup remains the host's normal optional page. Navigation and
+external-browser handlers refuse other ticket-bearing URLs. Entry failures have
+no automatic retry; the 120-second child wait neither kills the command nor uses
+a late reply. Existing views, including ordinary warm reopening and switching back,
+keep their current page and draft and issue no entry. Remote registrations retain
+their normal sign-in and cannot acquire local authority from a loopback address.
 
 In this separate preview, Use this PC asks once before saving the local binding
 in the existing Preferences registry. Only that binding permits normal `service

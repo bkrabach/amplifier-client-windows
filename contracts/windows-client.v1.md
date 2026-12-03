@@ -17,7 +17,10 @@ Source implementation, physical acceptance and published delivery are distinct.
   attention ordering can optionally group services, sorting within each group.
 - **WP4: Deliberate authority.** Browser comparison-code approval issues the existing
   restricted chat credential. Windows protects secrets for the current OS user.
-  No cookies, bearer tokens or machine identifiers enter navigation or logs.
+  No session cookies, control or pairing credentials, or machine identifiers enter
+  navigation or logs. An explicitly bound local workspace may consume its installed
+  owner's one-use browser entry in that view only; the transient grant is never
+  saved, logged, forwarded to another browser or replayed after uncertainty.
   Unsupported discovery fails visibly; no implicit full-control fallback. The
   generalized observation capability is required; unsupported hosts remain
   explicitly unsupported without a legacy feed or authority fallback.

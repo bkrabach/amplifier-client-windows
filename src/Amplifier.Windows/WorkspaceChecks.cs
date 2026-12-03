@@ -34,12 +34,12 @@ internal static class WorkspaceChecks
         while (await browser.CoreWebView2.ExecuteScriptAsync(script) != expected)
         { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle: " + script); await Task.Delay(50); }
     }
-    private static T? Descendant<T>(DependencyObject node) where T : DependencyObject
+    private static T? Descendant<T>(DependencyObject node, bool visibleOnly = true) where T : DependencyObject
     {
-        if (node is UIElement element && element.Visibility != Visibility.Visible) return null;
+        if (visibleOnly && node is UIElement element && element.Visibility != Visibility.Visible) return null;
         if (node is T match) return match;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            if (Descendant<T>(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+            if (Descendant<T>(VisualTreeHelper.GetChild(node, i), visibleOnly) is { } child) return child;
         return null;
     }
     private static WorkspaceWindow[] Windows() => Application.Current.Windows.OfType<WorkspaceWindow>().ToArray();
@@ -69,12 +69,15 @@ internal static class WorkspaceChecks
         var state = Path.Combine(Path.GetTempPath(), "Amplifier-workspace-check-" + Guid.NewGuid().ToString("N"));
         using var stop = new CancellationTokenSource();
         var server = new TcpListener(IPAddress.Loopback, 0); server.Start();
-        var serving = Serve(server, stop.Token);
+        var entryPage = new SyntheticEntryPage();
+        var serving = Serve(server, entryPage, stop.Token);
         var origin = "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port;
         var first = new Registration(Guid.NewGuid().ToString("N"), origin, "First account");
         var other = new Registration(Guid.NewGuid().ToString("N"), origin, "Other account");
         ClientController? owner = null;
-        var local = new SyntheticInstalledService();
+        // The fake owner deliberately uses this HTTP fixture origin. Production
+        // HTTPS/pipe validation is covered separately, never disabled for a trial.
+        var local = new SyntheticInstalledService { Origin = origin, EntryPage = entryPage };
         Exception? failure = null;
         var cleaned = false;
         try
@@ -113,7 +116,10 @@ internal static class WorkspaceChecks
             await firstView.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('account', 'one'); window.unsentDraft = 'kept';");
             owner.OpenDefault(); Require(Windows().Length == 1, "Repeated opening should reuse the window.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Reopening reloaded a draft.");
-            owner.Prefer(other); owner.OpenDefault(); await Until(() => Windows().Length == 2);
+            owner.Prefer(other); owner.OpenDefault();
+            Require(Windows().Length == 1 && firstWindow.RegistrationId == first.Id,
+                "Ordinary reopening followed a changed preference instead of the current window.");
+            owner.Activate(new(NewWindow: true)); await Until(() => Windows().Length == 2);
             var otherWindow = Windows().Single(x => x.RegistrationId == other.Id); var otherView = await Ready(otherWindow);
             Require(await otherView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null", "Computer sessions leaked.");
             await owner.SwitchComputer(firstWindow, other.Id);
@@ -126,6 +132,14 @@ internal static class WorkspaceChecks
             await owner.SwitchComputer(firstWindow, other.Id);
             Require(await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"", "Switching back reloaded the second draft.");
             await owner.SwitchComputer(firstWindow, first.Id);
+            firstWindow.BringForward(); await Until(() => firstWindow.IsActive);
+            await owner.ActivateNative(new(new()));
+            Require(Windows().Length == 2 && firstWindow.RegistrationId == first.Id && firstWindow.IsActive
+                && ReferenceEquals(await Ready(firstWindow), firstView),
+                "Warm activation retargeted the current window to its hidden preferred view.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\""
+                && await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"",
+                "Warm activation reloaded a retained view or lost a draft.");
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
             var secondFirst = Windows().Single(x => x != firstWindow && x.RegistrationId == first.Id); var secondView = await Ready(secondFirst);
             Require(await secondView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Same connection lost sign-in storage.");
@@ -144,7 +158,8 @@ internal static class WorkspaceChecks
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 4);
             var reopened = await Ready(Windows().Last());
             Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
-            Require(local.Observations == 0 && local.Changes == 0, "Loopback web registrations inferred local service ownership.");
+            Require(local.Observations == 0 && local.Changes == 0 && local.Entries == 0,
+                "Loopback web registrations inferred local service or sign-in ownership.");
             local.Available = true;
             var beforeCount = owner.Preferences.Services.Count;
             var preferred = owner.Preferences.PreferredId;
@@ -180,8 +195,36 @@ internal static class WorkspaceChecks
             await owner.ActivateNative(ClientActivation.Parse(["--background-installation", managed.RegistryKey]));
             Require(local.Changes == 0 && Windows().Length == windowCount,
                 "The installed background entry opened a window or changed the stopped service.");
+            owner.Prefer(owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId));
+            var observations = local.Observations;
+            var currentWindow = Windows().First();
+            currentWindow.BringForward(); await Until(() => currentWindow.IsActive);
+            var currentComputer = currentWindow.RegistrationId;
+            owner.OpenDefault();
+            Require(local.Observations == observations && local.Changes == 0 && local.Entries == 0
+                && Windows().Length == windowCount && currentWindow.RegistrationId == currentComputer,
+                "Warm activation checked or started the preferred local service.");
+            owner.Prefer(owner.Preferences.Services.Single(x => x.Id == preferred));
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
+            var localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+            var localDestination = new Uri(managed.Origin + "/?chat=owned%26chat#message-two");
+            var entry = await owner.LocalWorkspaceEntry(localComputer, localDestination);
+            Require(entry != null && LocalBrowserEntry.HasTicket(entry) && local.Entries == 1
+                && local.LastDestination == localDestination && local.Changes == 1,
+                "Local entry did not use its exact installed owner and captured destination.");
+            Require(await owner.LocalWorkspaceEntry(first, new Endpoint(first.Address).Origin) == null && local.Entries == 1,
+                "A remote registration requested local owner sign-in.");
+            local.PendingEntry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var issued = owner.LocalWorkspaceEntry(localComputer, localDestination);
+            var bound = owner.Preferences.LocalInstallation;
+            owner.Preferences.LocalInstallation = bound! with { PendingAction = "stop" };
+            local.PendingEntry.SetResult(entry!);
+            var entryRefused = false;
+            try { await issued; } catch (InvalidOperationException) { entryRefused = true; }
+            owner.Preferences.LocalInstallation = bound; local.PendingEntry = null;
+            Require(entryRefused && local.Entries == 2, "A late sign-in entry survived a changed local binding.");
+            await LocalEntryWorkspace(owner, local, localComputer, first, state, entryPage);
             var asked = false;
             Require(!await owner.PrepareQuit(() => { asked = true; return false; }) && asked && local.Changes == 1, "Quit ignored the person's choice.");
             Require(await owner.PrepareQuit(() => true) && local.Changes == 2, "Confirmed Quit did not use normal service stop.");
@@ -240,20 +283,116 @@ internal static class WorkspaceChecks
                 passed = failure == null && cleaned, realWebView2 = true, serverStopped = true, windowsClosed = Windows().Length == 0,
                 privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
                 syntheticLocalLifecycle = failure == null,
+                syntheticLocalEntryNavigation = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
-                scope = "Real WebView2 and loopback pages; simulated local owner for consent/uncertainty. No live installation, account or managed service acceptance"
+                scope = "Real WebView2 and HTTP loopback pages; fake local owner and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account or managed service acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
     }
+    private static async Task LocalEntryWorkspace(ClientController owner, SyntheticInstalledService local,
+        Registration computer, Registration remote, string state, SyntheticEntryPage page)
+    {
+        var savedPreferences = File.ReadAllBytes(Path.Combine(state, "preferences.json"));
+        var requested = new Uri(computer.Address + "/?chat=entry%26chat");
+        var entries = local.Entries; var logins = page.Logins; var redemptions = page.Redemptions;
+        var previous = Windows();
+        var reply = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+        local.PendingEntry = reply;
+        owner.Activate(new(computer.Id, "entry&chat", NewWindow: true));
+        await Until(() => local.Entries == entries + 1);
+        var window = Windows().Single(x => !previous.Contains(x));
+        var view = Descendant<WorkspaceBrowser>(window, visibleOnly: false)!;
+        Require(view.CoreWebView2 != null && local.LastDestination == requested,
+            "The local entry was issued before WebView2 existed or lost its requested chat.");
+        var core = view.CoreWebView2!;
+        var ticketSeen = false; var plainLoginSeen = false; var safeDestination = true;
+        core.SourceChanged += (_, _) => {
+            var source = new Uri(core.Source);
+            ticketSeen |= LocalBrowserEntry.HasTicket(source);
+            plainLoginSeen |= source.AbsolutePath == "/login" && source.Fragment.Length == 0;
+            safeDestination &= window.Destination == requested && !LocalBrowserEntry.HasTicket(window.Destination);
+        };
+        local.PendingEntry = null;
+        reply.SetResult(new Uri(computer.Address + "/login#ticket=" + new string('a', 43)));
+        await UntilScript(view, "window.syntheticEntryReady === true", "true");
+        Require(ticketSeen && plainLoginSeen && safeDestination && window.Destination == requested,
+            "The one-use entry or intermediate login replaced the saved workspace destination.");
+        Require(page.Logins == logins + 1 && page.Redemptions == redemptions,
+            "The synthetic login did not wait for its single redemption.");
+        await core.ExecuteScriptAsync("window.completeSyntheticEntry(); undefined");
+        Require(ReferenceEquals(await Ready(window), view), "Redemption replaced the intended WebView2 view.");
+        await Until(() => window.Destination == requested && page.Redemptions == redemptions + 1);
+        Require(core.Source == requested.AbsoluteUri && safeDestination
+            && File.ReadAllBytes(Path.Combine(state, "preferences.json")).SequenceEqual(savedPreferences),
+            "Entry navigation changed saved preferences or lost its ordinary destination.");
+        await core.ExecuteScriptAsync("window.unsentDraft = 'local entry draft'");
+        window.BringForward(); await Until(() => window.IsActive);
+        owner.OpenDefault();
+        await owner.SwitchComputer(window, remote.Id); await Ready(window);
+        await owner.SwitchComputer(window, computer.Id);
+        Require(ReferenceEquals(await Ready(window), view)
+            && await core.ExecuteScriptAsync("window.unsentDraft") == "\"local entry draft\""
+            && local.Entries == entries + 1 && page.Logins == logins + 1 && page.Redemptions == redemptions + 1,
+            "Warm reopening or switching back replayed local entry or replaced its draft.");
+        window.Close();
+
+        // Close after initialization/issuance but before the private reply arrives.
+        previous = Windows();
+        reply = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+        local.PendingEntry = reply;
+        owner.OpenComputer(computer.Id, newWindow: true);
+        await Until(() => local.Entries == entries + 2);
+        var closed = Windows().Single(x => !previous.Contains(x));
+        var closingView = Descendant<WorkspaceBrowser>(closed, visibleOnly: false)!;
+        var navigatedAfterClose = false;
+        closingView.CoreWebView2.NavigationStarting += (_, _) => navigatedAfterClose = true;
+        closed.Close();
+        local.PendingEntry = null;
+        reply.SetResult(new Uri(computer.Address + "/login#ticket=" + new string('b', 43)));
+
+        // A separate uncertain reply renders the existing close/reopen guidance;
+        // ordinary warm activation and a retained failed view do not issue again.
+        previous = Windows(); local.FailEntry = true;
+        owner.OpenComputer(computer.Id, newWindow: true);
+        await Until(() => local.Entries == entries + 3);
+        var failed = Windows().Single(x => !previous.Contains(x));
+        await Until(() => Descendant<System.Windows.Controls.TextBlock>(failed)?.Text.StartsWith(
+            "Amplifier could not open its workspace.", StringComparison.Ordinal) == true);
+        var notice = Descendant<System.Windows.Controls.StackPanel>(failed)!;
+        Require(notice.Children.OfType<System.Windows.Controls.Button>().Select(x => x.Content as string)
+                .SequenceEqual(new[] { "Choose computer" }),
+            "An uncertain entry offered a generic retry.");
+        failed.BringForward(); await Until(() => failed.IsActive);
+        owner.OpenDefault();
+        await owner.SwitchComputer(failed, remote.Id); await Ready(failed);
+        await owner.SwitchComputer(failed, computer.Id);
+        await Application.Current.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Require(local.Entries == entries + 3 && !navigatedAfterClose
+            && page.Logins == logins + 1 && page.Redemptions == redemptions + 1
+            && Descendant<System.Windows.Controls.TextBlock>(failed)?.Text.StartsWith(
+                "Amplifier could not open its workspace.", StringComparison.Ordinal) == true,
+            "A closed view navigated after its late reply, or an uncertain entry was replayed.");
+        local.FailEntry = false; failed.Close();
+    }
+    private sealed class SyntheticEntryPage
+    {
+        public string Next = "/";
+        public int Logins, Redemptions;
+    }
     private sealed class SyntheticInstalledService : IInstalledLocalService
     {
-        public int Observations, Changes;
+        public int Observations, Changes, Entries;
         public bool Available;
         public string Root = @"C:\Owned-fixture";
+        public string Origin = "https://localhost:8443";
+        public SyntheticEntryPage? EntryPage;
         public string State = "stopped";
         public bool LoseNextReply;
+        public bool FailEntry;
+        public Uri? LastDestination;
+        public TaskCompletionSource<Uri>? PendingEntry;
         public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
             ? [new("AmplifierUnified-0123456789abcdef", Root, Root + @"\bin\amplifier-unified.exe")]
             : throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
@@ -261,7 +400,7 @@ internal static class WorkspaceChecks
         {
             Observations++;
             if (expected != null && (installation.Root != expected.Root || installation.Launcher != expected.Launcher)) throw new InvalidDataException("Local fixture binding changed.");
-            return Task.FromResult(new LocalServiceObservation(expected?.Home ?? @"C:\Owned-fixture\app", expected?.Origin ?? "https://localhost:8443", State, State == "running"));
+            return Task.FromResult(new LocalServiceObservation(expected?.Home ?? @"C:\Owned-fixture\app", expected?.Origin ?? Origin, State, State == "running"));
         }
         public Task Change(LocalInstallation installation, string action)
         {
@@ -270,8 +409,16 @@ internal static class WorkspaceChecks
             if (LoseNextReply) { LoseNextReply = false; throw new IOException("Synthetic uncertain result."); }
             State = action == "start" ? "running" : "stopped"; return Task.CompletedTask;
         }
+        public Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
+        {
+            Entries++; LastDestination = destination;
+            if (EntryPage != null) EntryPage.Next = destination.PathAndQuery + destination.Fragment;
+            if (FailEntry) throw new IOException("Synthetic unconfirmed entry.");
+            if (PendingEntry != null) return PendingEntry.Task;
+            return Task.FromResult(new Uri(installation.Origin + "/login#ticket=" + new string('a', 43)));
+        }
     }
-    private static async Task Serve(TcpListener listener, CancellationToken stop)
+    private static async Task Serve(TcpListener listener, SyntheticEntryPage entry, CancellationToken stop)
     {
         try
         {
@@ -291,7 +438,22 @@ internal static class WorkspaceChecks
                         read += next;
                         if (Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) break;
                     }
-                    if (!Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
+                    var requestText = Encoding.ASCII.GetString(buffer, 0, read);
+                    var headerEnd = requestText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (headerEnd < 0) continue;
+                    var lengthHeader = requestText[..headerEnd].Split("\r\n").FirstOrDefault(
+                        x => x.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                    var length = 0;
+                    if (lengthHeader != null && (!int.TryParse(lengthHeader[15..].Trim(), out length)
+                        || length < 0 || length > buffer.Length - headerEnd - 4)) continue;
+                    // Consume the bounded synthetic POST before closing its socket.
+                    while (read < headerEnd + 4 + length)
+                    {
+                        var next = await stream.ReadAsync(buffer.AsMemory(read), request.Token);
+                        if (next == 0) break;
+                        read += next;
+                    }
+                    if (read < headerEnd + 4 + length) continue;
                     var body = """
                         <!doctype html><html><title>Amplifier test</title><body style="margin:0">
                         <h1 id="workspace-check">Amplifier workspace</h1><textarea aria-label="Draft"></textarea>
@@ -310,7 +472,29 @@ internal static class WorkspaceChecks
                         addEventListener('resize', header); header();
                         </script></body></html>
                         """;
-                    var response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);
+                    var contentType = "text/html; charset=utf-8";
+                    if (requestText.StartsWith("GET /login ", StringComparison.Ordinal))
+                    {
+                        entry.Logins++;
+                        body = """
+                            <!doctype html><html><title>Synthetic local entry</title><body><script>
+                            const grant = new URLSearchParams(location.hash.slice(1)).get('ticket');
+                            history.replaceState(null, '', '/login');
+                            window.syntheticEntryReady = grant?.length === 43;
+                            window.completeSyntheticEntry = async () => {
+                              const response = await fetch('/api/browser-entry/redeem', {
+                                method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ticket:grant})});
+                              const result = await response.json(); location.replace(result.next);
+                            };
+                            </script></body></html>
+                            """;
+                    }
+                    else if (requestText.StartsWith("POST /api/browser-entry/redeem ", StringComparison.Ordinal))
+                    {
+                        entry.Redemptions++; contentType = "application/json";
+                        body = JsonSerializer.Serialize(new { next = entry.Next });
+                    }
+                    var response = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);
                     await stream.WriteAsync(response, request.Token);
                 }
                 catch (Exception error) when (error is IOException or OperationCanceledException) { }

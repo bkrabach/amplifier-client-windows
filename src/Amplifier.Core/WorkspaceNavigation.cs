@@ -65,7 +65,8 @@ public static class WorkspacePolicy
 
     public static WorkspaceNavigation Classify(Endpoint endpoint, Uri target)
     {
-        if (!target.IsAbsoluteUri || target.UserInfo.Length != 0 || target.Scheme is not ("https" or "http"))
+        if (!target.IsAbsoluteUri || target.UserInfo.Length != 0 || target.Scheme is not ("https" or "http")
+            || LocalBrowserEntry.HasTicket(target))
             return WorkspaceNavigation.Refuse;
         return target.GetLeftPart(UriPartial.Authority) == endpoint.ToString()
             ? WorkspaceNavigation.Inside : WorkspaceNavigation.Browser;

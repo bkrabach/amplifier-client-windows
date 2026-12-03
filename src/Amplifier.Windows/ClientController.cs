@@ -103,7 +103,8 @@ internal sealed class ClientController : IDisposable
     }
     public void Open(Uri url)
     {
-        if (!url.IsAbsoluteUri || url.UserInfo.Length != 0 || url.Scheme is not ("https" or "http")) return;
+        if (!url.IsAbsoluteUri || url.UserInfo.Length != 0 || url.Scheme is not ("https" or "http")
+            || LocalBrowserEntry.HasTicket(url)) return;
         try { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
         catch { MessageBox.Show("Windows could not open the browser. Your chat has not been marked read.", "Amplifier"); }
     }
@@ -113,6 +114,8 @@ internal sealed class ClientController : IDisposable
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
         try
         {
+            if (activation.ComputerId == null && activation.ChatId == null && !activation.NewWindow
+                && workspaces.Resume()) return;
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
             await PrepareComputer(selected);
             workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
@@ -168,6 +171,20 @@ internal sealed class ClientController : IDisposable
     }
     public void OpenDefault() => Activate(new());
     public void OpenComputer(string id, bool newWindow = false) => Activate(new(id, NewWindow: newWindow));
+    internal async Task<Uri?> LocalWorkspaceEntry(Registration registration, Uri destination)
+    {
+        var binding = Preferences.LocalInstallation;
+        if (binding == null || binding.RegistrationId != registration.Id) return null;
+        bool Unchanged() => !disposed && Preferences.LocalInstallation == binding
+            && Preferences.Services.Any(x => x.Id == registration.Id && x.Address == registration.Address
+                && x.HostIdentity == registration.HostIdentity)
+            && new Endpoint(registration.Address) == new Endpoint(binding.Origin);
+        if (!Unchanged() || binding.PendingAction != null)
+            throw new InvalidOperationException("The local computer changed while it was opening.");
+        var entry = await localService.BrowserEntry(binding, destination);
+        if (!Unchanged()) throw new InvalidOperationException("The local computer changed while it was opening.");
+        return entry;
+    }
     private async Task PrepareComputer(Registration selected)
     {
         if (selected.Id == Preferences.LocalInstallation?.RegistrationId && !workspaces.HasWindow(selected.Id))
