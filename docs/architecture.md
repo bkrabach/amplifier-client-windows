@@ -68,7 +68,9 @@ Each window retains its visited computer views in memory; this is rendering
 state, not another computer registry. The Computers menu switches that window to
 the chosen view without reloading either page or losing drafts. Explicit New
 window stays separate. An exact chat reuses a matching retained view, or creates a
-new window; default opening resumes an existing view without navigating. Changing preferred computer
+new window; default opening brings the most recently active workspace forward without
+selecting a computer, navigating or checking its service. The preferred computer applies
+when no workspace is open or when a new window is explicitly requested. Changing preferred computer
 never changes an existing window. Forget asks before closing that computer's views;
 its saved replies and private session data are retained, never retargeted.
 

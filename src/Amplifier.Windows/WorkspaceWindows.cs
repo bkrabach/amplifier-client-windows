@@ -21,6 +21,15 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     private readonly List<WorkspaceWindow> windows = new();
     private readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new();
     public bool HasWindow(string registrationId) => windows.Any(x => x.HasRegistration(registrationId));
+    public bool Resume()
+    {
+        var window = windows.LastOrDefault();
+        if (window == null) return false;
+        // Activation order already belongs to this list. Do not select a retained
+        // computer view or ask the service owner again for an ordinary reopen.
+        window.BringForward();
+        return true;
+    }
     public Task<CoreWebView2Environment> Environment(Registration registration)
     {
         var key = WorkspacePolicy.SessionKey(registration);

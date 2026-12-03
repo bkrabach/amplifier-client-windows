@@ -113,6 +113,8 @@ internal sealed class ClientController : IDisposable
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
         try
         {
+            if (activation.ComputerId == null && activation.ChatId == null && !activation.NewWindow
+                && workspaces.Resume()) return;
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
             await PrepareComputer(selected);
             workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);

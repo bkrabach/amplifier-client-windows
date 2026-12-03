@@ -113,7 +113,10 @@ internal static class WorkspaceChecks
             await firstView.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('account', 'one'); window.unsentDraft = 'kept';");
             owner.OpenDefault(); Require(Windows().Length == 1, "Repeated opening should reuse the window.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Reopening reloaded a draft.");
-            owner.Prefer(other); owner.OpenDefault(); await Until(() => Windows().Length == 2);
+            owner.Prefer(other); owner.OpenDefault();
+            Require(Windows().Length == 1 && firstWindow.RegistrationId == first.Id,
+                "Ordinary reopening followed a changed preference instead of the current window.");
+            owner.Activate(new(NewWindow: true)); await Until(() => Windows().Length == 2);
             var otherWindow = Windows().Single(x => x.RegistrationId == other.Id); var otherView = await Ready(otherWindow);
             Require(await otherView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null", "Computer sessions leaked.");
             await owner.SwitchComputer(firstWindow, other.Id);
@@ -126,6 +129,14 @@ internal static class WorkspaceChecks
             await owner.SwitchComputer(firstWindow, other.Id);
             Require(await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"", "Switching back reloaded the second draft.");
             await owner.SwitchComputer(firstWindow, first.Id);
+            firstWindow.BringForward(); await Until(() => firstWindow.IsActive);
+            await owner.ActivateNative(new(new()));
+            Require(Windows().Length == 2 && firstWindow.RegistrationId == first.Id && firstWindow.IsActive
+                && ReferenceEquals(await Ready(firstWindow), firstView),
+                "Warm activation retargeted the current window to its hidden preferred view.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\""
+                && await switched.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"other draft\"",
+                "Warm activation reloaded a retained view or lost a draft.");
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
             var secondFirst = Windows().Single(x => x != firstWindow && x.RegistrationId == first.Id); var secondView = await Ready(secondFirst);
             Require(await secondView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Same connection lost sign-in storage.");
@@ -180,6 +191,16 @@ internal static class WorkspaceChecks
             await owner.ActivateNative(ClientActivation.Parse(["--background-installation", managed.RegistryKey]));
             Require(local.Changes == 0 && Windows().Length == windowCount,
                 "The installed background entry opened a window or changed the stopped service.");
+            owner.Prefer(owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId));
+            var observations = local.Observations;
+            var currentWindow = Windows().First();
+            currentWindow.BringForward(); await Until(() => currentWindow.IsActive);
+            var currentComputer = currentWindow.RegistrationId;
+            owner.OpenDefault();
+            Require(local.Observations == observations && local.Changes == 0
+                && Windows().Length == windowCount && currentWindow.RegistrationId == currentComputer,
+                "Warm activation checked or started the preferred local service.");
+            owner.Prefer(owner.Preferences.Services.Single(x => x.Id == preferred));
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
             var asked = false;
