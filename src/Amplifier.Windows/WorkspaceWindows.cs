@@ -20,7 +20,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
 {
     private readonly List<WorkspaceWindow> windows = new();
     private readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new();
-    public bool HasWindow(string registrationId) => windows.Any(x => x.HasRegistration(registrationId));
+    public bool HasWindow(string registrationId) => windows.Any(x => x.HasWorkspace(registrationId));
     public bool Resume()
     {
         var window = windows.LastOrDefault();
@@ -46,7 +46,8 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         if (target != null && WorkspacePolicy.Classify(origin, target) != WorkspaceNavigation.Inside)
             throw new InvalidOperationException("That destination belongs to a different computer.");
         var key = WorkspacePolicy.SessionKey(registration);
-        var existing = !newWindow ? windows.LastOrDefault(x => x.Contains(key, target)) : null;
+        var existing = !newWindow ? windows.LastOrDefault(x => x.Contains(key, target))
+            ?? windows.LastOrDefault(x => x.Empty && x.ChatWorkspace && (x.RegistrationId == null || x.SessionKey == key)) : null;
         if (existing != null) { existing.Present(registration, target); existing.BringForward(); return; }
         Create(registration, target ?? origin.Origin, chatWorkspace: target == null);
     }
@@ -56,17 +57,27 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         var key = WorkspacePolicy.SessionKey(registration);
         // A retained hidden computer is not the computer the person is using.
         // Editor windows keep their purpose after the host consumes their URL.
-        var existing = !newWindow ? windows.LastOrDefault(x => x.ChatWorkspace && x.SessionKey == key) : null;
+        var existing = !newWindow ? windows.LastOrDefault(x => x.ChatWorkspace && !x.Empty && x.SessionKey == key) : null;
         if (existing != null) { existing.OpenChat(target); existing.BringForward(); return; }
         Create(registration, target, chatWorkspace: true);
     }
-    private void Create(Registration registration, Uri destination, bool chatWorkspace)
+    public void OpenSettings()
+    {
+        var window = windows.LastOrDefault();
+        if (window == null)
+        {
+            window = Create(null, null, chatWorkspace: true);
+            window.SetSettingsContext(owner.Preferences.Services.FirstOrDefault(x => x.Id == owner.Preferences.PreferredId));
+        }
+        window.OpenSettings(); window.BringForward();
+    }
+    private WorkspaceWindow Create(Registration? registration, Uri? destination, bool chatWorkspace)
     {
         var window = new WorkspaceWindow(owner, this, registration, destination, chatWorkspace);
         windows.Add(window);
         window.Activated += (_, _) => { windows.Remove(window); windows.Add(window); };
         window.Closed += (_, _) => windows.Remove(window);
-        window.Show();
+        window.Show(); return window;
     }
     public void CloseRegistration(string id)
     {
@@ -81,45 +92,84 @@ internal sealed class WorkspaceWindow : Window
     private readonly ClientController owner;
     private readonly WorkspaceWindows manager;
     private readonly Grid pages = new();
+    private readonly Grid layout = new();
+    private readonly Border settingsPane = new() { Visibility = Visibility.Collapsed, ClipToBounds = true };
+    private readonly DockPanel settingsLayout = new();
+    private readonly TextBlock offlineMessage = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 12, 16, 0) };
+    private readonly WrapPanel offlineActions = new() { Margin = new Thickness(16, 8, 16, 0) };
+    private SettingsContent? settings;
+    private readonly Button start = new() { Content = "Start Amplifier", Margin = new Thickness(0, 0, 8, 8) };
+    private readonly Button reconnect = new() { Content = "Reconnect", Margin = new Thickness(0, 0, 8, 8) };
+    private readonly Button viewRecovery = new() { Margin = new Thickness(0, 0, 8, 8), Visibility = Visibility.Collapsed };
+    private Registration? settingsContext;
+    private bool offlineSettings;
+    private WindowSettings? mountedSettings;
     private readonly Dictionary<string, WorkspaceView> views = new();
     private readonly ContextMenu computers = new();
     private readonly ContextMenu commands = new();
     private readonly WorkspaceChrome chrome;
-    private WorkspaceView current = null!;
+    private WorkspaceView? current;
     private bool closed;
-    public string RegistrationId => current.Registration.Id;
-    public string SessionKey => current.SessionKey;
-    public Uri Destination => current.Destination;
+    internal Registration? Registration => current?.Registration ?? settingsContext;
+    public string? RegistrationId => Registration?.Id;
+    public string? SessionKey => Registration is { } selected ? WorkspacePolicy.SessionKey(selected) : null;
+    public Uri? Destination => current?.Destination;
+    internal bool Empty => current == null;
+    internal SettingsContent LocalSettings
+    {
+        get
+        {
+            if (settings == null) { settings = new SettingsContent(owner); settingsLayout.Children.Add(settings); }
+            return settings;
+        }
+    }
+    internal bool ShowingLocalSettings => settingsPane.Visibility == Visibility.Visible;
+    internal bool OfflineSettings => offlineSettings;
+    internal bool StackedSettings => Grid.GetRow(settingsPane) == 1;
     public bool ChatWorkspace { get; }
     internal bool IntegratedHeader => chrome.Integrated;
     internal void ToggleFullScreen() => chrome.ToggleFullScreen();
-    public bool HasRegistration(string id) => views.Values.Any(x => x.Registration.Id == id);
+    internal bool HasWorkspace(string id) => views.Values.Any(x => x.Registration.Id == id);
+    public bool HasRegistration(string id) => RegistrationId == id || HasWorkspace(id);
     public bool Contains(string key, Uri? target) => views.TryGetValue(key, out var view) && (target == null || view.Destination == target);
 
-    public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination, bool chatWorkspace)
+    public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration? registration, Uri? destination, bool chatWorkspace)
     {
         this.owner = owner; this.manager = manager; ChatWorkspace = chatWorkspace;
         MinWidth = 480; MinHeight = 360;
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
         Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Content = pages;
+        layout.ColumnDefinitions.Add(new()); layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        layout.RowDefinitions.Add(new()); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        layout.Children.Add(pages); layout.Children.Add(settingsPane); Content = layout;
+        DockPanel.SetDock(offlineMessage, Dock.Top); settingsLayout.Children.Add(offlineMessage);
+        DockPanel.SetDock(offlineActions, Dock.Top); settingsLayout.Children.Add(offlineActions);
+        settingsPane.Child = settingsLayout;
+        start.Click += (_, _) => owner.RequestLocalAction("start"); offlineActions.Children.Add(start);
+        reconnect.Click += async (_, _) => await ReconnectSettings(); offlineActions.Children.Add(reconnect);
+        viewRecovery.Click += (_, _) => current?.Recover(); offlineActions.Children.Add(viewRecovery);
+        var repair = new Button { Content = "Repair this PC…", Margin = new Thickness(0, 0, 8, 8), IsEnabled = !owner.Preview };
+        repair.Click += (_, _) => owner.OpenRepairGuide(); offlineActions.Children.Add(repair);
+        var choose = new Button { Content = "Choose computer", Margin = new Thickness(0, 0, 8, 8) };
+        choose.Click += (_, _) => ShowComputers(); offlineActions.Children.Add(choose);
+        SizeChanged += (_, _) => ArrangeSettings();
         chrome = new WorkspaceChrome(this, () => ShowComputers(), ShowCommands);
-        chrome.Changed += () => current?.RefreshPresentation();
-        Item(commands, "_New window", () => owner.OpenComputer(RegistrationId, newWindow: true), "Ctrl+N");
-        Item(commands, "Open in default _browser", () => owner.Open(Destination), "Ctrl+Shift+B");
+        chrome.Changed += () => { ArrangeSettings(); current?.RefreshPresentation(); };
+        Item(commands, "_New window", () => { if (RegistrationId is { } id) owner.OpenComputer(id, newWindow: true); }, "Ctrl+N");
+        Item(commands, "Open in default _browser", () => { if (Destination is { } target) owner.Open(target); }, "Ctrl+Shift+B");
         Item(commands, "_Computers…", () => ShowComputers(), "Ctrl+Shift+M");
         commands.Items.Add(new Separator());
-        Item(commands, "_Back", () => current.Back(), "Alt+Left");
-        Item(commands, "_Forward", () => current.Forward(), "Alt+Right");
-        Item(commands, "_Reload", () => current.Reload(), "Ctrl+R");
+        Item(commands, "_Back", () => current?.Back(), "Alt+Left");
+        Item(commands, "_Forward", () => current?.Forward(), "Alt+Right");
+        Item(commands, "_Reload", () => current?.Reload(), "Ctrl+R");
         Item(commands, "Full _screen", chrome.ToggleFullScreen, "F11");
-        commands.Items.Add(new Separator()); Item(commands, "_Settings…", () => owner.OpenSettings(current.Registration));
+        commands.Items.Add(new Separator()); Item(commands, "_Settings…", () => OpenSettings());
         Item(commands, "_Close window", Close, "Ctrl+W"); Item(commands, "_Quit Amplifier", owner.Quit);
         PreviewKeyDown += Shortcut;
-        Present(registration, destination);
+        if (registration != null) Present(registration, destination);
         owner.Changed += RefreshComputers;
-        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
+        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; settings?.Dispose(); chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
     }
     private static void Item(ItemsControl parent, string name, Action action, string gesture = "")
     {
@@ -133,12 +183,12 @@ internal sealed class WorkspaceWindow : Window
             (Key.F10, ModifierKeys.None) => ShowCommands,
             (Key.F11, ModifierKeys.None) => chrome.ToggleFullScreen,
             (Key.M, ModifierKeys.Control | ModifierKeys.Shift) => () => ShowComputers(),
-            (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => () => owner.Open(Destination),
-            (Key.N, ModifierKeys.Control) => () => owner.OpenComputer(RegistrationId, newWindow: true),
+            (Key.B, ModifierKeys.Control | ModifierKeys.Shift) => () => { if (Destination is { } target) owner.Open(target); },
+            (Key.N, ModifierKeys.Control) => () => { if (RegistrationId is { } id) owner.OpenComputer(id, newWindow: true); },
             (Key.W, ModifierKeys.Control) => Close,
-            (Key.R, ModifierKeys.Control) => () => current.Reload(),
-            (Key.Left, ModifierKeys.Alt) => () => current.Back(),
-            (Key.Right, ModifierKeys.Alt) => () => current.Forward(),
+            (Key.R, ModifierKeys.Control) => () => current?.Reload(),
+            (Key.Left, ModifierKeys.Alt) => () => current?.Back(),
+            (Key.Right, ModifierKeys.Alt) => () => current?.Forward(),
             _ => null
         };
         if (action != null) { e.Handled = true; action(); }
@@ -147,20 +197,107 @@ internal sealed class WorkspaceWindow : Window
     internal void ShowComputers(WindowRect? anchor = null)
     {
         RefreshComputers();
-        var zoom = current.Zoom;
+        var zoom = current?.Zoom ?? 1;
         ShowMenu(computers, anchor is { } rect ? new Rect(rect.X * zoom, rect.Y * zoom, rect.Width * zoom, rect.Height * zoom) : new Rect(12, 8, 1, 1));
     }
     private void ShowMenu(ContextMenu menu, Rect anchor)
     {
-        menu.PlacementTarget = pages; menu.PlacementRectangle = anchor; menu.Placement = PlacementMode.Bottom;
+        menu.PlacementTarget = layout; menu.PlacementRectangle = anchor; menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
     }
     internal WindowRect? TitleArea(WorkspaceView view) => chrome.UsableTitleArea(view.Root, view.Zoom);
     internal bool IsCurrent(WorkspaceView view) => !closed && current == view;
     internal void AcceptPresentation(WorkspaceView view, WindowPresentationMessage layout, bool overlay)
-    { if (IsCurrent(view)) chrome.Accept(layout, view.Zoom, overlay); }
+    {
+        if (!IsCurrent(view) || offlineSettings) return;
+        chrome.Accept(layout, view.Zoom, overlay);
+        if (!layout.CurrentViewport) return;
+        mountedSettings = layout.Settings;
+        ShowMountedSettings();
+    }
     internal void AwaitPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.AwaitLayout(); }
-    internal void ResetPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.Reset(); }
+    internal void ResetPresentation(WorkspaceView view)
+    {
+        if (!IsCurrent(view)) return;
+        mountedSettings = null; chrome.Reset();
+        if (!offlineSettings) ShowMountedSettings();
+    }
+    internal void SetSettingsContext(Registration? registration) => settingsContext = registration;
+    internal void OpenSettings(WorkspaceSettingsSection? section = null)
+    {
+        if (closed) return;
+        var selected = Registration;
+        if (selected == null || !owner.CanOpenHostSettings(selected) || current is { Available: false })
+        {
+            ShowOfflineSettings(section ?? WorkspaceSettingsSection.General);
+            _ = owner.CheckLocalStatus(); return;
+        }
+        var saved = owner.Preferences.Services.SingleOrDefault(x => x.Id == selected.Id);
+        var target = WorkspacePolicy.SettingsDestination(selected, saved, section);
+        if (current == null) Present(selected);
+        offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
+        current!.OpenChat(target);
+    }
+    private void ShowOfflineSettings(WorkspaceSettingsSection section)
+    {
+        mountedSettings = null; offlineSettings = true;
+        current?.RetireChatLaunch(); chrome.Reset(); pages.Visibility = Visibility.Hidden;
+        LocalSettings.SetPresentation(Registration, true, section); settingsPane.Visibility = Visibility.Visible;
+        offlineMessage.Text = current?.FailureMessage ?? owner.LocalStatus;
+        viewRecovery.Content = current?.RecoveryLabel;
+        viewRecovery.Visibility = current?.RecoveryLabel != null ? Visibility.Visible : Visibility.Collapsed;
+        offlineMessage.Visibility = Visibility.Visible; offlineActions.Visibility = Visibility.Visible;
+        RefreshComputers(); ArrangeSettings();
+    }
+    private void ShowMountedSettings()
+    {
+        if (offlineSettings) return;
+        offlineMessage.Visibility = Visibility.Collapsed; offlineActions.Visibility = Visibility.Collapsed;
+        settingsPane.Visibility = mountedSettings == null ? Visibility.Collapsed : Visibility.Visible;
+        if (mountedSettings != null) LocalSettings.SetPresentation(Registration, false, mountedSettings.Group);
+        ArrangeSettings();
+    }
+    private void ArrangeSettings()
+    {
+        if (closed) return;
+        // Keep the WebView at (0,0): existing native drag coordinates stay valid.
+        var shown = settingsPane.Visibility == Visibility.Visible;
+        var stacked = shown && !offlineSettings && layout.ActualWidth < 960;
+        layout.ColumnDefinitions[1].Width = shown && !offlineSettings && !stacked ? new GridLength(360) : new GridLength(0);
+        layout.RowDefinitions[1].Height = stacked ? new GridLength(Math.Min(280, layout.ActualHeight * .45)) : new GridLength(0);
+        Grid.SetColumn(settingsPane, offlineSettings || stacked ? 0 : 1);
+        Grid.SetRow(settingsPane, stacked ? 1 : 0);
+        // Caption buttons remain above native content in side-by-side mode.
+        settingsPane.Padding = shown && !offlineSettings && !stacked && chrome.Integrated
+            ? new Thickness(0, Math.Max(36, SystemParameters.CaptionHeight), 0, 0) : new Thickness(0);
+    }
+    internal async Task ReconnectSettings()
+    {
+        var captured = Registration;
+        if (closed || captured == null) return;
+        reconnect.IsEnabled = false;
+        try
+        {
+            await owner.CheckLocalStatus();
+            if (closed || Registration != captured || !owner.CanOpenHostSettings(captured)) return;
+            var target = WorkspacePolicy.SettingsDestination(captured, owner.Preferences.Services.SingleOrDefault(x => x.Id == captured.Id), LocalSettings.Section);
+            offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
+            if (current == null) { Present(captured); current!.OpenChat(target); }
+            else if (current.Available) current.OpenChat(target);
+            else current.Reconnect(target);
+        }
+        catch (Exception error) { if (!closed) MessageBox.Show(this, error.Message, "Amplifier"); }
+        finally { if (!closed) RefreshComputers(); }
+    }
+    internal void Unavailable(WorkspaceView view)
+    {
+        if (IsCurrent(view)) ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General);
+    }
+    internal void Recovered(WorkspaceView view)
+    {
+        if (!IsCurrent(view) || !offlineSettings) return;
+        offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
+    }
     public void Present(Registration registration, Uri? destination = null)
     {
         if (closed) return;
@@ -172,29 +309,39 @@ internal sealed class WorkspaceWindow : Window
         }
         else if (destination != null && view.Destination != destination)
             throw new InvalidOperationException("Open that chat in another window to keep the current draft.");
-        if (current != view) { current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset(); }
-        current = view;
+        if (current != view)
+        {
+            current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset();
+            current = view; settingsContext = null; offlineSettings = false; mountedSettings = null;
+            pages.Visibility = Visibility.Visible; ShowMountedSettings();
+        }
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
         RefreshComputers();
         current.RefreshPresentation();
     }
     internal void OpenChat(Uri target)
     {
-        if (!closed && ChatWorkspace) current.OpenChat(target);
+        if (closed || !ChatWorkspace) return;
+        if (offlineSettings) { MessageBox.Show(this, "Reconnect to this computer before opening that chat. Your current workspace was kept.", "Amplifier"); return; }
+        current?.OpenChat(target);
     }
     public void RemoveRegistration(string id)
     {
         foreach (var pair in views.Where(x => x.Value.Registration.Id == id).ToArray())
         { pages.Children.Remove(pair.Value.Root); pair.Value.Dispose(); views.Remove(pair.Key); }
         if (views.Count == 0) { Close(); return; }
-        if (!views.ContainsKey(current.SessionKey)) Present(views.Values.Last().Registration);
+        if (current == null || !views.ContainsKey(current.SessionKey)) Present(views.Values.Last().Registration);
         RefreshComputers();
     }
     private void RefreshComputers()
     {
         if (closed) return;
         var selected = owner.Preferences.Services.FirstOrDefault(x => x.Id == RegistrationId);
-        Title = (selected?.Label ?? current.Registration.Label) + " — Amplifier";
+        Title = (selected?.Label ?? Registration?.Label ?? "Settings") + " — Amplifier";
+        if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
+            && owner.LocalObservation is { Ready: false }) { ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General); return; }
+        start.IsEnabled = owner.CanChangeLocal("start");
+        reconnect.IsEnabled = !owner.Preview && Registration != null;
         computers.Items.Clear();
         foreach (var computer in owner.Preferences.Services)
         {
@@ -206,8 +353,8 @@ internal sealed class WorkspaceWindow : Window
             };
             computers.Items.Add(item);
         }
-        computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", () => owner.OpenSettings(current.Registration, WorkspaceSettingsSection.Computers));
-        current.RefreshPresentation(selected?.Label);
+        computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", () => OpenSettings(WorkspaceSettingsSection.Computers));
+        current?.RefreshPresentation(selected?.Label);
     }
     public void BringForward()
     {
@@ -228,6 +375,11 @@ internal sealed class WorkspaceView : IDisposable
     private bool disposed;
     private bool initialized;
     private bool documentReady;
+    internal string? FailureMessage { get; private set; }
+    internal string? RecoveryLabel { get; private set; }
+    private Action? recovery;
+    internal void Recover() { if (!disposed && window.IsCurrent(this)) recovery?.Invoke(); }
+    internal bool Available => FailureMessage == null;
     private bool updatingPresentation;
     private bool refreshAgain;
     private bool suspendingPresentation;
@@ -261,7 +413,7 @@ internal sealed class WorkspaceView : IDisposable
     }
     private async Task Initialize()
     {
-        ShowNotice("Opening Amplifier…");
+        ShowNotice("Opening Amplifier…", unavailable: false);
         try
         {
             var environment = await manager.Environment(Registration);
@@ -329,6 +481,9 @@ internal sealed class WorkspaceView : IDisposable
                 {
                     if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target) && !LocalBrowserEntry.IsEntryRoute(target))
                         enteringLocal = false;
+                    var recovered = FailureMessage != null;
+                    FailureMessage = null; RecoveryLabel = null; recovery = null;
+                    if (recovered) window.Recovered(this);
                     notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation();
                     // Back/forward may restore a retained document without DOMContentLoaded.
                     if (chatDocument == null) await BindChatDocument();
@@ -361,6 +516,13 @@ internal sealed class WorkspaceView : IDisposable
     public void Back() { if (!enteringLocal && web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
     public void Forward() { if (!enteringLocal && web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
     public void Reload() { if (!enteringLocal) web.CoreWebView2?.Reload(); }
+    internal void Reconnect(Uri target)
+    {
+        if (disposed || enteringLocal || !window.IsCurrent(this) || web.CoreWebView2 is not { } core) return;
+        RetireChatLaunch(); BeginChatDocument();
+        pendingChat = target; chatRevision++;
+        core.Reload();
+    }
     internal void OpenChat(Uri target)
     {
         if (disposed || !window.IsCurrent(this) || WorkspacePolicy.Classify(endpoint, target) != WorkspaceNavigation.Inside) return;
@@ -397,7 +559,7 @@ internal sealed class WorkspaceView : IDisposable
         if (disposed || pendingChat is not { } target || chatDocument is not { } document
             || !window.IsCurrent(this) || web.CoreWebView2 is not { } core) return;
         // The document adapter accepts only this URL handoff. The shared client
-        // alone reports the eventual chat-selection outcome; no server success is inferred.
+        // alone reports the eventual navigation outcome; no server success is inferred.
         pendingChat = null;
         var selected = chatRevision;
         var navigation = chatNavigation;
@@ -409,13 +571,13 @@ internal sealed class WorkspaceView : IDisposable
                   && window.__amplifierChatLaunch?.offer({{JsonSerializer.Serialize(document)}}, {{selected}}, {{JsonSerializer.Serialize(target.AbsoluteUri)}})
                 """);
             if (result != "true" && !disposed && navigation == chatNavigation && selected == chatRevision && window.IsCurrent(this))
-                MessageBox.Show("Amplifier could not open that chat. Your current workspace was kept.", "Amplifier");
+                MessageBox.Show("Amplifier could not open that page. Your current workspace was kept.", "Amplifier");
         }
         catch (Exception)
         {
             // No replay after uncertainty. A newer link is a new explicit navigation.
             if (!disposed && navigation == chatNavigation && selected == chatRevision && window.IsCurrent(this))
-                MessageBox.Show("Amplifier could not open that chat. Your current workspace was kept.", "Amplifier");
+                MessageBox.Show("Amplifier could not open that page. Your current workspace was kept.", "Amplifier");
         }
     }
     internal async void RetireChatLaunch()
@@ -474,7 +636,7 @@ internal sealed class WorkspaceView : IDisposable
         if (shape == lastPresentation) return;
         lastPresentation = shape; var currentRevision = ++revision;
         presentationZoom = Zoom; presentationSize = new(web.ActualWidth, web.ActualHeight);
-        var state = JsonSerializer.Serialize(new { version = 1, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
+        var state = JsonSerializer.Serialize(new { version = 2, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
             scale = Zoom, computerName = computerName.Length <= 160 ? computerName : computerName[..160] });
         var origin = JsonSerializer.Serialize(endpoint.ToString());
         updatingPresentation = true;
@@ -484,7 +646,7 @@ internal sealed class WorkspaceView : IDisposable
                 (() => {
                   if (window !== window.top || location.origin !== {{origin}}) return;
                   const state = Object.freeze({{state}});
-                  window.amplifierWindow = Object.freeze({version: 1, getState: () => state,
+                  window.amplifierWindow = Object.freeze({version: 2, getState: () => state,
                     postMessage: message => window.chrome.webview.postMessage(message)});
                   window.dispatchEvent(new Event('amplifier-window-changed'));
                 })();
@@ -519,12 +681,12 @@ internal sealed class WorkspaceView : IDisposable
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException) { }
         }
-        var value = WindowPresentation.Read(json, revision, web.ActualWidth / Zoom, web.ActualHeight / Zoom, titleArea);
+        var value = WindowPresentation.Read(json, revision, web.ActualWidth / Zoom, web.ActualHeight / Zoom, titleArea, version: 2);
         if (value == null) { SuspendPresentation(); return; }
         if (value.Type == "computers") window.ShowComputers(value.Anchor);
         else window.AcceptPresentation(this, value, titleArea != null);
     }
-    private void ShowNotice(string text, string? action = null, Action? clicked = null)
+    private void ShowNotice(string text, string? action = null, Action? clicked = null, bool unavailable = true)
     {
         if (disposed) return;
         documentReady = false; SuspendPresentation();
@@ -541,6 +703,7 @@ internal sealed class WorkspaceView : IDisposable
         // Collapsing it while opening leaves Chromium at its default viewport;
         // hide its pixels without removing the bounds behind the notice.
         web.Visibility = Visibility.Hidden; notice.Visibility = Visibility.Visible;
+        if (unavailable) { FailureMessage = text; RecoveryLabel = action; recovery = clicked; window.Unavailable(this); }
     }
     public void Dispose() { pendingChat = null; chatDocument = null; chatRevision++; disposed = true; pendingEntry = null; web.Dispose(); }
 }

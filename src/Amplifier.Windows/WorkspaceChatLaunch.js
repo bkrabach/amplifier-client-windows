@@ -51,9 +51,11 @@
       let url;
       try { url = new URL(target); } catch { return false; }
       const ids = url.searchParams.getAll('chat'), id = ids[0];
+      const settings = url.searchParams.getAll('settings');
+      const chat = ids.length === 1 && id && id.length <= 200 && !/[\x00-\x1f\x7f]/.test(id);
+      const setting = settings.length === 1 && ['', 'chat-input', 'ai-connections', 'computers', 'appearance', 'updates', 'privacy'].includes(settings[0]);
       if (url.origin !== origin || url.pathname !== '/' || url.username || url.password || url.hash
-          || ids.length !== 1 || [...url.searchParams].length !== 1
-          || !id || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) return false;
+          || [...url.searchParams].length !== 1 || !(chat || setting)) return false;
       revision = next;
       pending = url.href;
       drain();

@@ -70,18 +70,19 @@ public static class WorkspacePolicy
         _ => throw new ArgumentOutOfRangeException(nameof(section))
     };
 
-    public static Uri SettingsDestination(Registration captured, Registration? current, WorkspaceSettingsSection section)
+    public static Uri SettingsDestination(Registration captured, Registration? current, WorkspaceSettingsSection? section = null)
     {
         if (current == null || captured.Id != current.Id || captured.Address != current.Address
             || captured.HostIdentity != current.HostIdentity)
             throw new InvalidOperationException("This computer changed. Choose it again in Settings.");
         var page = section switch {
+            null => null,
             WorkspaceSettingsSection.General => "chat-input", WorkspaceSettingsSection.AI => "ai-connections",
             WorkspaceSettingsSection.Computers => "computers", WorkspaceSettingsSection.Appearance => "appearance",
             WorkspaceSettingsSection.Updates => "updates", WorkspaceSettingsSection.Privacy => "privacy",
             _ => throw new ArgumentOutOfRangeException(nameof(section))
         };
-        return new Uri(new Endpoint(captured.Address).Origin, "/?settings=" + page);
+        return new Uri(new Endpoint(captured.Address).Origin, page == null ? "/?settings" : "/?settings=" + page);
     }
 
     // This directory name carries no URL, account label, credential or filesystem input.

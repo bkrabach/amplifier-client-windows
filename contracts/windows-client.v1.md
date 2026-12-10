@@ -34,8 +34,8 @@ Source implementation, physical acceptance and published delivery are distinct.
   draft. Chat activation brings forward the most recently active workspace already
   displaying that registration/account and selects the requested chat without
   reloading. With no match, it opens a window for that computer. A hidden retained
-  computer does not retarget another computer's visible window. Settings and Reset
-  windows stay separate. The shared client's normal navigation preserves drafts,
+  computer does not retarget another computer's visible window. Settings reuses
+  that window and document; Reset keeps its separate destination. The shared client's normal navigation preserves drafts,
   confirms unfinished Settings changes and reports unavailable targets. Switching
   computers, leaving a document or closing a view invalidates its pending chat
   activation; returning does not replay it.
@@ -47,9 +47,13 @@ Source implementation, physical acceptance and published delivery are distinct.
   current-window geometry and open that native menu; it grants no credentials,
   service control or general native script bridge. Unavailable and older pages
   retain native window controls and menus without a duplicate navigation toolbar.
-  Settings has the shared six groups and keeps native preferences available when
-  host settings are unavailable. A host Settings link captures that computer's
-  registration and identity rather than following a later preferred computer.
+  Settings has the shared six groups in the current window. Online group
+  navigation belongs to the shared client; native “This PC” controls follow only
+  its actually mounted Settings group. The presentation bridge carries no setting
+  values or actions. Offline and no-host Settings keep those same native controls
+  and normal Start, Reconnect and Repair available, without starting a service on
+  entry or presenting host editing as available. A Settings link captures that
+  window's registration and identity rather than following a later preference.
 - **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
   Quit ends the app and only its managed local service, with an active-work choice.
   Remote-only use starts no local host. New local installs start their service at

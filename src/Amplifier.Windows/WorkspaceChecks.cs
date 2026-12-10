@@ -84,6 +84,14 @@ internal static class WorkspaceChecks
         {
             owner = new ClientController(state, localService: local);
             Require(owner.Preferences.HideTempo, "New user Tempo must be hidden.");
+            owner.OpenSettings();
+            var initialSettings = Windows().Single();
+            Require(initialSettings.Empty && initialSettings.OfflineSettings && initialSettings.ShowingLocalSettings
+                && Descendant<WorkspaceBrowser>(initialSettings, visibleOnly: false) == null
+                && initialSettings.LocalSettings.GroupChooser.Items.Count == 6 && local.Changes == 0 && local.Observations == 0,
+                "No-host Settings created a browser, started a service or lost its native groups.");
+            owner.OpenSettings(); Require(Windows().Length == 1, "Repeated no-host Settings created another window.");
+            initialSettings.Close();
             owner.Preferences.Services.AddRange([first, other]); owner.Preferences.PreferredId = first.Id; owner.Save();
             owner.OpenDefault(); await Until(() => Windows().Length == 1);
             var firstWindow = Windows().Single(); var firstView = await Ready(firstWindow);
@@ -314,31 +322,45 @@ internal static class WorkspaceChecks
                 "A changed installation origin authorized a service action.");
             local.Origin = managed.Origin; await owner.CheckLocalStatus();
             localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
-            owner.OpenSettings(localComputer);
-            var settings = Application.Current.Windows.OfType<SettingsWindow>().Single();
-            var tabs = (System.Windows.Controls.TabControl)settings.Content;
-            Require(tabs.Items.Count == 6 && tabs.Items.Cast<System.Windows.Controls.TabItem>()
-                .Select(System.Windows.Automation.AutomationProperties.GetName)
-                .SequenceEqual(Enum.GetValues<WorkspaceSettingsSection>().Select(WorkspacePolicy.SettingsTitle)), "Native Settings lost its six groups.");
+            owner.Prefer(localComputer);
+            local.State = "stopped"; await owner.CheckLocalStatus();
+            owner.OpenSettings();
+            var settingsWindow = Windows().Single(); var settings = settingsWindow.LocalSettings;
+            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && settings.Offline
+                && Descendant<WorkspaceBrowser>(settingsWindow, visibleOnly: false) == null,
+                "Stopped Settings created a host view or lost its native-only surface.");
+            Require(settings.GroupChooser.Items.Cast<System.Windows.Controls.ComboBoxItem>()
+                .Select(x => (string)x.Content).SequenceEqual(Enum.GetValues<WorkspaceSettingsSection>().Select(WorkspacePolicy.SettingsTitle)),
+                "Offline Settings lost its six groups.");
             foreach (var section in Enum.GetValues<WorkspaceSettingsSection>())
             {
-                settings.ShowSection(section);
-                var panel = (System.Windows.Controls.StackPanel)((System.Windows.Controls.ScrollViewer)((System.Windows.Controls.TabItem)tabs.SelectedItem).Content).Content;
-                Require(panel.Children.OfType<System.Windows.Controls.Button>().Any(button =>
-                    System.Windows.Automation.AutomationProperties.GetAutomationId(button).StartsWith("host-settings-") && button.IsEnabled),
-                    "A healthy computer's host editor remained fenced by historical uncertainty.");
+                settings.GroupChooser.SelectedItem = settings.GroupChooser.Items.Cast<System.Windows.Controls.ComboBoxItem>()
+                    .Single(item => (WorkspaceSettingsSection)item.Tag == section);
+                Require(settings.Section == section, "Offline group navigation lost its native controls.");
             }
+            Require(local.Changes == 10 && owner.DesktopVersion.Length > 0 && owner.CanChangeLocal("start"),
+                "Opening stopped Settings changed the service or lost Start.");
             local.State = "unknown"; await owner.CheckLocalStatus();
-            foreach (var section in Enum.GetValues<WorkspaceSettingsSection>())
-            {
-                settings.ShowSection(section);
-                var panel = (System.Windows.Controls.StackPanel)((System.Windows.Controls.ScrollViewer)((System.Windows.Controls.TabItem)tabs.SelectedItem).Content).Content;
-                Require(panel.Children.OfType<System.Windows.Controls.Button>().Any(button =>
-                    System.Windows.Automation.AutomationProperties.GetAutomationId(button).StartsWith("host-settings-") && !button.IsEnabled),
-                    "Unknown current health offered a host editor; native settings must remain available without it.");
-            }
-            Require(local.Changes == 10 && owner.DesktopVersion.Length > 0, "Opening Settings changed the service or lost the native version.");
-            settings.Close();
+            Require(!owner.CanChangeLocal("start") && !owner.CanChangeLocal("stop") && !owner.CanChangeLocal("restart"),
+                "Native Settings relaxed unknown service state.");
+            await settingsWindow.ReconnectSettings();
+            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && local.Changes == 10,
+                "Reconnect started an unavailable service.");
+            local.State = "stopped"; await owner.CheckLocalStatus();
+            owner.RequestLocalAction("start");
+            await Until(() => local.Changes == 11 && owner.CanChangeLocal("stop"));
+            Require(settingsWindow.Empty && settingsWindow.OfflineSettings, "Start implicitly navigated or recreated Settings.");
+            await settingsWindow.ReconnectSettings();
+            WorkspaceBrowser? settingsView = null;
+            await Until(() => (settingsView = Descendant<WorkspaceBrowser>(settingsWindow))?.CoreWebView2 != null);
+            await UntilScript(settingsView!, "window.syntheticEntryReady", "true");
+            await settingsView!.CoreWebView2.ExecuteScriptAsync("completeSyntheticEntry()");
+            await Ready(settingsWindow);
+            await Until(() => settingsWindow.ShowingLocalSettings && !settingsWindow.OfflineSettings);
+            Require(Windows().Length == 1 && settingsWindow.RegistrationId == localComputer.Id
+                && settings.Section == WorkspaceSettingsSection.Privacy && local.Changes == 11,
+                "Reconnect did not retain the current window, captured computer or chosen Settings group.");
+            settingsWindow.Close();
             await ChatAdapterNative(owner, first, state);
         }
         catch (Exception error)
@@ -491,17 +513,47 @@ internal static class WorkspaceChecks
         owner.Preferences.Services.Add(captured);
         try
         {
-            owner.OpenHostSettings(first, WorkspaceSettingsSection.General);
-            await Until(() => Windows().Length == originals.Count + 1);
-            var editor = Windows().Single(x => !originals.Contains(x)); var editorView = await Ready(editor);
-            await editorView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft = 'settings edit'; history.replaceState(null, '', '/');");
-            editor.BringForward(); await Until(() => editor.IsActive);
+            work.BringForward(); await Until(() => work.IsActive);
+            owner.Prefer(other); // A current-window command must not follow this preference.
+            work.OpenSettings(WorkspaceSettingsSection.Appearance);
+            await Until(() => work.ShowingLocalSettings && work.LocalSettings.Section == WorkspaceSettingsSection.Appearance);
+            Require(Windows().Length == originals.Count && ReferenceEquals(await Ready(work), workView)
+                && work.RegistrationId == first.Id && work.ChatWorkspace
+                && await workView.CoreWebView2.ExecuteScriptAsync("documentMarker === savedMarker && unsentDraft === 'second draft'") == "true"
+                && work.LocalSettings.GroupChooser.Visibility == Visibility.Collapsed,
+                "Settings replaced the window/document/draft, changed computer or added online group navigation.");
+            await workView.CoreWebView2.ExecuteScriptAsync("window.rejectNavigation = true;");
+            work.OpenSettings(WorkspaceSettingsSection.Privacy);
+            await UntilScript(workView, "window.lastRequestedSettings", "\"privacy\"");
+            Require(work.LocalSettings.Section == WorkspaceSettingsSection.Appearance,
+                "A requested Settings URL bypassed the web editor's rejected navigation.");
+            owner.Activate(new(first.Id, "rejected-by-editor"));
+            await UntilScript(workView, "window.lastRequestedChat", "\"rejected-by-editor\"");
+            Require(work.ShowingLocalSettings && work.LocalSettings.Section == WorkspaceSettingsSection.Appearance,
+                "A rejected chat navigation hid dirty Settings.");
+            await workView.CoreWebView2.ExecuteScriptAsync("window.rejectNavigation = false; window.settingsGroup = null; header();");
+            await Until(() => work.ShowingLocalSettings && work.LocalSettings.Section == null);
+            var savedWidth = work.Width; var savedHeight = work.Height;
+            work.Width = 600; work.Height = 600;
+            await Until(() => work.StackedSettings && work.LocalSettings.ActualWidth > 0);
+            var localBounds = work.LocalSettings.TransformToAncestor((Visual)work.Content)
+                .TransformBounds(new Rect(work.LocalSettings.RenderSize));
+            var contentSize = ((FrameworkElement)work.Content).RenderSize;
+            Require(localBounds.Left >= 0 && localBounds.Top >= 0 && localBounds.Right <= contentSize.Width + 1
+                && localBounds.Bottom <= contentSize.Height + 1 && work.LocalSettings.GroupChooser.Visibility == Visibility.Collapsed,
+                "Narrow Settings escaped the current window or added a second online chooser.");
+            work.Width = Math.Max(1100, savedWidth); work.Height = savedHeight;
+            await Until(() => !work.StackedSettings);
+            await workView.CoreWebView2.ExecuteScriptAsync("window.settingsGroup = 'appearance'; header();");
+            await Until(() => work.LocalSettings.Section == WorkspaceSettingsSection.Appearance);
+            await workView.CoreWebView2.ExecuteScriptAsync("amplifierWindow.postMessage({...lastHeaderLayout,revision:lastHeaderLayout.revision-1,settings:{group:'privacy'}})");
+            Require(work.LocalSettings.Section == WorkspaceSettingsSection.Appearance, "Stale Settings state changed the native pane.");
             owner.Activate(new(first.Id, "after-settings"));
             await UntilScript(workView, "window.selectedChat", "\"after-settings\"");
-            Require(!editor.ChatWorkspace && Windows().Length == originals.Count + 1
-                && await editorView.CoreWebView2.ExecuteScriptAsync("unsentDraft") == "\"settings edit\"",
-                "A consumed Settings URL made its editor a chat workspace.");
-            editor.Close();
+            await Until(() => !work.ShowingLocalSettings);
+            Require(Windows().Length == originals.Count && work.ChatWorkspace,
+                "Closing Settings changed workspace purpose or created a window.");
+            work.Width = savedWidth;
 
             owner.OpenComputer(captured.Id, newWindow: true); await Until(() => Windows().Length == originals.Count + 1);
             var hidden = Windows().Single(x => !originals.Contains(x)); var hiddenView = await Ready(hidden);
@@ -671,11 +723,22 @@ internal static class WorkspaceChecks
                         <!doctype html><html><title>Amplifier test</title><body style="margin:0">
                         <h1 id="workspace-check">Amplifier workspace</h1><textarea aria-label="Draft"></textarea>
                         <script>
-                        window.launchChats = [];
+                        window.launchChats = []; window.settingsOpen = false; window.settingsGroup = null;
+                        const groups = {'chat-input':'general','ai-connections':'ai',computers:'computers',appearance:'appearance',updates:'updates',privacy:'privacy'};
                         window.beginLaunchConsumer = () => window.launchQueue?.setConsumer?.(params => {
                           const url = new URL(params.targetURL);
                           const chat = url.searchParams.get('chat');
-                          if (chat) { window.selectedChat = chat; window.launchChats.push(chat); }
+                          if (chat) {
+                            window.lastRequestedChat = chat;
+                            if (window.rejectNavigation) return;
+                            window.selectedChat = chat; window.launchChats.push(chat); window.settingsOpen = false;
+                          }
+                          if (url.searchParams.has('settings')) {
+                            window.lastRequestedSettings = url.searchParams.get('settings');
+                            if (window.rejectNavigation) return;
+                            window.settingsOpen = true; window.settingsGroup = groups[window.lastRequestedSettings] ?? null;
+                          }
+                          header();
                         });
                         /* LAUNCH_CONSUMER */
                         function header() {
@@ -684,8 +747,9 @@ internal static class WorkspaceChecks
                           const r = state.rect;
                           const dragRegions = state.visible && r ? [{x:r.x + 180/state.scale,y:r.y,
                             width:Math.max(1,r.width - 180/state.scale),height:r.height}] : [];
-                          window.lastHeaderLayout = {version:1,type:'layout',revision:state.revision,
-                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A'};
+                          window.lastHeaderLayout = {version:state.version,type:'layout',revision:state.revision,
+                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A',
+                            settings:window.settingsOpen ? {group:window.settingsGroup} : null};
                           adapter.postMessage(window.lastHeaderLayout);
                         }
                         addEventListener('amplifier-window-changed', header);

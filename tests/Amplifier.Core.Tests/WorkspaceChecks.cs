@@ -87,6 +87,7 @@ internal static class WorkspaceChecks
             Assert(sections.Select(WorkspacePolicy.SettingsTitle).SequenceEqual(new[] {
                 "General", "AI & tools", "Computers & connections", "Appearance & notifications", "Updates & repair", "Privacy & data" }));
             var pages = new[] { "chat-input", "ai-connections", "computers", "appearance", "updates", "privacy" };
+            Assert(WorkspacePolicy.SettingsDestination(first, first) == new Uri("https://one.example/?settings"));
             for (var i = 0; i < sections.Length; i++)
             {
                 var destination = WorkspacePolicy.SettingsDestination(first, first with { Name = "Renamed", Paused = true }, sections[i]);

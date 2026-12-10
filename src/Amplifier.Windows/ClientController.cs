@@ -55,7 +55,6 @@ internal sealed class ClientController : IDisposable
         : localBusy ? "This PC · Checking service…"
         : LocalObservation?.Ready == true ? "This PC · Running"
         : LocalObservation?.State == "stopped" ? "This PC · Stopped" : "This PC · Needs attention";
-    private SettingsWindow? settings;
     private bool disposed;
     private readonly SharedDismissals dismissals;
     public event Action? Changed;
@@ -112,27 +111,15 @@ internal sealed class ClientController : IDisposable
     }
     public void Save() => AtomicFile.Write(preferencePath, Preferences);
     public void PreferencesChanged() { Save();Refresh(); }
-    public void OpenSettings() => OpenSettings(null);
-    internal void OpenSettings(Registration? context, WorkspaceSettingsSection section = WorkspaceSettingsSection.General)
+    public void OpenSettings()
     {
-        if (settings == null) { settings = new SettingsWindow(this);settings.Closed += (_, _) => settings = null; }
-        settings.SetContext(context ?? Preferences.Services.FirstOrDefault(x => x.Id == Preferences.PreferredId));
-        settings.ShowSection(section);
-        settings.Show();settings.Activate();
+        workspaces.OpenSettings();
         _ = CheckLocalStatus();
     }
     internal bool CanOpenHostSettings(Registration captured) => !Preview
         && Preferences.Services.Any(x => x.Id == captured.Id && x.Address == captured.Address && x.HostIdentity == captured.HostIdentity)
         && (Preferences.LocalInstallation?.RegistrationId != captured.Id
             || !localBusy && LocalObservation?.Ready == true);
-    internal void OpenHostSettings(Registration captured, WorkspaceSettingsSection section)
-    {
-        var current = Preferences.Services.SingleOrDefault(x => x.Id == captured.Id);
-        var destination = WorkspacePolicy.SettingsDestination(captured, current, section);
-        if (!CanOpenHostSettings(captured)) throw new InvalidOperationException("Start or check this PC's service in Updates & repair. Desktop settings remain available.");
-        // A settings destination is a separate view: never replace a chat's draft.
-        workspaces.Open(current!, destination);
-    }
     internal void OpenRepairGuide() => Open(new Uri("https://github.com/microsoft/amplifier-unified/blob/main/docs/INSTALL.md#windows"));
     public void Open(Uri url)
     {
@@ -548,6 +535,6 @@ internal sealed class ClientController : IDisposable
     public void Dispose()
     {
         disposed = true;foreach (var runtime in services.Values) runtime.Dispose();services.Clear();
-        tray.Visible = false;tray.ContextMenuStrip?.Dispose();tray.Dispose();tempo.Dispose();settings?.Close();workspaces.Dispose();
+        tray.Visible = false;tray.ContextMenuStrip?.Dispose();tray.Dispose();tempo.Dispose();workspaces.Dispose();
     }
 }

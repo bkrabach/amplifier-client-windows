@@ -70,7 +70,7 @@ the chosen view without reloading either page or losing drafts. An exact chat
 activation reuses the most recently active workspace whose currently displayed
 `SessionKey` matches the captured registration. A hidden retained view never
 retargets a window displaying another computer. The window's stable `ChatWorkspace`
-purpose keeps Settings and Reset windows separate even after their entry query is
+purpose keeps Reset windows separate even after their entry query is
 consumed. With no matching workspace, the existing cold chat URL opens a window;
 explicit New window still creates an independent one. Default opening brings the
 most recently active workspace forward without selecting a computer, navigating
@@ -90,7 +90,7 @@ URL-only and matches that initial URL, it is treated as the delayed initial
 receipt; the standard API supplies no startup identity. A different first callback,
 callbacks carrying files and all later native callbacks are forwarded unchanged.
 
-Warm delivery passes only the captured chat URL to the existing shared-client
+Warm delivery passes only the captured chat or Settings URL to the existing shared-client
 receiver. It does not reload the document, directly select a session, or send a
 native command. The shared client's ordinary navigation owns drafts, Settings
 confirmation, errors and explicit retry. Only the latest undelivered target is
@@ -121,6 +121,14 @@ The [shared presentation adapter](https://github.com/microsoft/amplifier-client-
 is the only web-message capability. `CoreWebView2.WebMessageReceived` is bound to
 the current top-level view and registered origin; no frame handlers are attached.
 Only a bounded layout and a request to show the native computer menu are accepted.
+The paired version-2 layout adds only `settings: null | {group: null | general |
+ai | computers | appearance | updates | privacy}`. It reports the actual mounted,
+interactive Settings experience, not a requested route. No values or commands
+cross this interface. The receiver requires the advertised schema version;
+version-1 parsing remains exact for independently released version-1 adapters.
+The paired web protocol source is
+[`b235d478`](https://github.com/microsoft/amplifier-client-web/commit/b235d478096b6da619841bafaf9232a6300a050d).
+That source acceptance is not Unified selection or installed paired qualification.
 Current document revisions fence queued callbacks across navigation, resize and
 computer switches. Native state exposes only the displayed friendly name, geometry
 and scale, never other connections or credentials. Invalid input restores the
@@ -215,9 +223,21 @@ starting automatically. No second command, task or recovery journal is created.
 Tray opening and native Settings request bounded read-only status rather than
 starting a polling worker.
 
-Settings uses the six shared groups and ordinary `?settings=` host destinations.
+Settings uses the six shared groups and ordinary `?settings` host destinations
+through the existing URL-only LaunchQueue, never another editor window or reload.
 The originating workspace supplies a captured computer; changing the preferred
-computer cannot retarget that link. A separate Settings view preserves chat drafts.
+computer cannot retarget that link. The shared client's draft guard decides when
+navigation takes effect; only a current mounted-group report selects native
+content. One reusable native content owner supplies “This PC” controls beside
+the web Settings view, or below it at narrow widths. Online it has no second group
+chooser. The native pane keeps a consistent extent across groups and the compact
+index; outer-window size determines its placement, avoiding viewport feedback.
+Navigation, computer switches, invalid presentation and renderer loss clear the
+mounted binding; resize-stale messages are inert. Offline or with no computer,
+the same WorkspaceWindow shows those controls with a native six-group chooser.
+Settings entry performs no service start. Native confirmation dialogs remain
+owned by the containing window. The web view stays at the content origin so
+validated drag coordinates keep their existing meaning.
 Local appearance and connection controls remain usable while the service is
 stopped or unavailable. Updates & repair shows local service controls and the
 running native assembly version. Host update/channel editors remain with the

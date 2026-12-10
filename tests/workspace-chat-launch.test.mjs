@@ -212,6 +212,33 @@ test('a queued callback failure is consumed once when the consumer first registe
  assert.equal(calls,1);
 });
 
+test('Settings and chat share the same latest URL intent and never reload the document',()=>{
+ const h=page(),received=[],location=h.context.location;
+ const root=origin+'/?settings';
+ h.bridge.offer(h.bridge.document,1,target('old chat'));
+ h.bridge.offer(h.bridge.document,2,root);
+ h.queue.setConsumer(params=>received.push(params.targetURL));
+ assert.deepEqual(received,[origin+'/',root]);
+ for(const [index,page] of ['chat-input','ai-connections','computers','appearance','updates','privacy'].entries())
+  assert.equal(h.bridge.offer(h.bridge.document,3+index,origin+'/?settings='+page),true);
+ assert.equal(h.context.location,location);
+ assert.equal(h.context.location.href,origin+'/');
+ assert.equal(h.bridge.offer(h.bridge.document,9,target('back to chat')),true);
+ assert.equal(received.at(-1),target('back to chat'));
+});
+
+test('Settings handoff rejection and page retirement cannot replay a consumed navigation',()=>{
+ const h=page(),received=[];
+ h.queue.setConsumer(params=>received.push(params.targetURL));
+ const document=h.bridge.document,url=origin+'/?settings=appearance';
+ h.bridge.offer(document,1,url);
+ assert.equal(h.bridge.offer(document,1,url),false);
+ h.context.dispatchEvent(new Event('pagehide'));
+ assert.equal(h.bridge.offer(document,2,url),false);
+ h.queue.setConsumer(params=>received.push(params.targetURL));
+ assert.deepEqual(received,[origin+'/',url]);
+});
+
 test('foreign, credential-bearing, command-bearing and malformed destinations are refused',()=>{
  const h=page(),received=[];
  h.queue.setConsumer(params=>received.push(params.targetURL));
@@ -221,7 +248,12 @@ test('foreign, credential-bearing, command-bearing and malformed destinations ar
   'https://computer.example:444/?chat=one','https://user:password@computer.example/?chat=one',
   origin+'/other?chat=one',origin+'/?chat=one#redirect',
   origin+'/?chat=one&chat=two',origin+'/?chat=one&action=conversation.send',
-  origin+'/?action=conversation.send',target('x'.repeat(201)),target('bad\x00'),target('bad\x7f')
+  origin+'/?action=conversation.send',target('x'.repeat(201)),target('bad\x00'),target('bad\x7f'),
+  origin+'/?settings=general',origin+'/?settings=ai',origin+'/?settings=unknown',
+  origin+'/?settings&settings=updates',origin+'/?chat=one&settings=updates',
+  origin+'/?settings=updates&action=start',origin+'/?settings=updates#private',
+  'https://other.example/?settings',origin+'/other?settings',
+  'https://user:password@computer.example/?settings=privacy'
  ];
  for(const url of refused)assert.equal(h.bridge.offer(h.bridge.document,1,url),false,url);
  assert.deepEqual(received,[origin+'/']);

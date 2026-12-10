@@ -12,68 +12,70 @@ using System.Windows.Media;
 
 namespace Amplifier.Windows;
 
-internal sealed class SettingsWindow : Window
+internal sealed class SettingsContent : UserControl, IDisposable
 {
     private readonly ClientController owner;
     private readonly StackPanel serviceList = new();
-    private readonly TextBox address = new() { MinWidth = 340 };
-    private readonly TextBox name = new() { MinWidth = 340 };
+    private readonly TextBox address = new() { MinWidth = 100 };
+    private readonly TextBox name = new() { MinWidth = 100 };
     private readonly TextBlock pairingStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
     private readonly Button connect = new() { Content = "Open Amplifier", Padding = new Thickness(16, 8, 16, 8) };
     private readonly List<AvatarVisual> previews = new();
     private CancellationTokenSource? pairing;
     private bool closed;
     private readonly Dictionary<NoticeVisibility, RadioButton> noticeModes = new();
-    private readonly TabControl tabs = new() { TabStripPlacement = Dock.Left, Margin = new Thickness(16) };
-    private readonly Dictionary<WorkspaceSettingsSection, TabItem> sections = new();
-    private readonly List<TextBlock> scopes = new();
-    private readonly List<Button> hostButtons = new();
+    private readonly ComboBox groups = new() { Margin = new Thickness(0, 8, 0, 12), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly ContentControl page = new();
+    private readonly Dictionary<WorkspaceSettingsSection, ScrollViewer> sections = new();
+    private readonly TextBlock scope = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 8) };
+    private readonly TextBlock index = new() { Text = "Choose a Settings group to see its preferences for this PC.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+    internal bool Offline { get; private set; }
+    internal WorkspaceSettingsSection? Section { get; private set; }
+    internal ComboBox GroupChooser => groups;
     private readonly Dictionary<string, Button> serviceButtons = new();
     private readonly TextBlock localStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) };
     private readonly CheckBox showTempo = new() { Content = "Show Tempo on this PC", Margin = new Thickness(0, 12, 0, 18) };
     private Registration? context;
     private bool updatingPreferences;
-    public SettingsWindow(ClientController owner)
+    public SettingsContent(ClientController owner)
     {
-        this.owner = owner;Title = owner.Preview ? "Amplifier Preview Settings · synthetic activity" : "Amplifier Settings";Width = 940;Height = 700;MinWidth = 800;MinHeight = 520;WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Content = tabs;
+        this.owner = owner;
+        var layout = new DockPanel { Margin = new Thickness(16), LastChildFill = true };
+        var heading = new StackPanel();
+        heading.Children.Add(new TextBlock { Text = "This PC", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        heading.Children.Add(scope); heading.Children.Add(groups);
+        DockPanel.SetDock(heading, Dock.Top); layout.Children.Add(heading); layout.Children.Add(page); Content = layout;
+        AutomationProperties.SetName(this, "Settings for this PC");
+        AutomationProperties.SetName(groups, "Settings group");
+        groups.ItemsSource = Enum.GetValues<WorkspaceSettingsSection>().Select(section => new ComboBoxItem {
+            Content = WorkspacePolicy.SettingsTitle(section), Tag = section }).ToArray();
+        groups.SelectionChanged += (_, _) => { if (Offline && groups.SelectedItem is ComboBoxItem { Tag: WorkspaceSettingsSection section }) ShowSection(section); };
         StackPanel Page(WorkspaceSettingsSection section)
         {
-            var panel = new StackPanel { Margin = new Thickness(24) };
-            var title = WorkspacePolicy.SettingsTitle(section);
-            panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            var scope = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 12) };
-            panel.Children.Add(scope); scopes.Add(scope);
-            var host = new Button { Content = "Choose a computer for host settings", HorizontalAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 0, 18) };
-            AutomationProperties.SetAutomationId(host, "host-settings-" + section.ToString().ToLowerInvariant());
-            host.Click += (_, _) => { if (context is { } selected) Act(() => owner.OpenHostSettings(selected, section)); };
-            panel.Children.Add(host); hostButtons.Add(host);
-            panel.Children.Add(new Separator { Margin = new Thickness(0, 0, 0, 18) });
-            var tab = new TabItem { Header = new TextBlock { Text = title, Width = 196, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 4, 10) },
-                Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
-            AutomationProperties.SetName(tab, title);
-            AutomationProperties.SetAutomationId(tab, "settings-" + section.ToString().ToLowerInvariant());
-            sections.Add(section, tab); tabs.Items.Add(tab);
+            var panel = new StackPanel();
+            panel.Children.Add(new TextBlock { Text = WorkspacePolicy.SettingsTitle(section), FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 16) });
+            var scroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            AutomationProperties.SetAutomationId(scroll, "settings-" + section.ToString().ToLowerInvariant());
+            sections.Add(section, scroll);
             return panel;
         }
         static void Text(Panel panel, string text) => panel.Children.Add(new TextBlock {
             Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
         var general = Page(WorkspaceSettingsSection.General);
-        Text(general, "On this PC");
+        Text(general, "Desktop app");
         Text(general, "Amplifier " + owner.DesktopVersion + "\n\nClose a window to keep Amplifier and its service running. Quit offers to stop this PC’s service; other computers stay independent.");
-        Text(general, "Chat and input preferences belong to the named computer’s settings above.");
+        Text(general, "Chat and input preferences belong to the connected computer.");
         var ai = Page(WorkspaceSettingsSection.AI);
-        Text(ai, "Manage AI connections and tools in the named computer’s settings above. These choices stay with that computer.");
+        Text(ai, "AI connections and tools belong to the connected computer. There are no separate desktop AI preferences.");
         var connection = Page(WorkspaceSettingsSection.Computers);
         var appearance = Page(WorkspaceSettingsSection.Appearance);
         var updates = Page(WorkspaceSettingsSection.Updates);
         var privacy = Page(WorkspaceSettingsSection.Privacy);
-        Text(privacy, "Data, access and sign-in controls belong to the named computer’s settings above. Each saved computer has its own web sign-in. Forgetting a computer does not delete its chats.");
+        Text(privacy, "Data, access and sign-in controls belong to the connected computer. Each saved computer has its own web sign-in. Forgetting a computer does not delete its chats.");
         Text(privacy, "Appearance and Tempo preferences stay on this PC. Manage saved computers and their separate Tempo connections in Computers & connections.");
 
         appearance.Children.Add(new TextBlock { Text = "Make Tempo yours", FontSize = 24, FontWeight = FontWeights.SemiBold });
-        appearance.Children.Add(new TextBlock { Text = "Choose a shape, color and glass. Changes appear immediately.", Margin = new Thickness(0, 8, 0, 16) });
+        appearance.Children.Add(new TextBlock { Text = "Choose a shape, color and glass. Changes appear immediately.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16) });
         var finishes = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var finish in new[] { "clear", "dark" })
         {
@@ -92,7 +94,7 @@ internal sealed class SettingsWindow : Window
         var shapes = new UniformGrid { Columns = 3, Rows = 2 };
         foreach (var shape in Presentation.Shapes)
         {
-            var art = new AvatarVisual { Width = 92, Height = 92, Tag = shape };previews.Add(art);
+            var art = new AvatarVisual { Width = 72, Height = 72, Tag = shape };previews.Add(art);
             var card = new StackPanel();card.Children.Add(art);card.Children.Add(new TextBlock { Text = shape == "d20" ? "d20" : char.ToUpper(shape[0]) + shape[1..], HorizontalAlignment = HorizontalAlignment.Center });
             var button = new Button { Content = card, Margin = new Thickness(4), Padding = new Thickness(8) };AutomationProperties.SetName(button, shape + " avatar");button.Click += (_, _) => { owner.Preferences.Shape = shape;owner.PreferencesChanged(); };shapes.Children.Add(button);
         }
@@ -103,7 +105,7 @@ internal sealed class SettingsWindow : Window
 
         var tempo = new StackPanel { Margin = new Thickness(0, 24, 0, 0) };
         tempo.Children.Add(new TextBlock { Text = "Notices around Tempo", FontSize = 24, Margin = new Thickness(0, 0, 0, 20) });
-        var visibility = new StackPanel { Orientation = Orientation.Horizontal };
+        var visibility = new WrapPanel();
         foreach (var mode in Enum.GetValues<NoticeVisibility>())
         {
             var radio = new RadioButton { Content = NoticeSizes.Label(mode), GroupName = "notices", IsChecked = owner.Preferences.Visibility == mode, Margin = new Thickness(0, 0, 24, 20) };
@@ -155,25 +157,38 @@ internal sealed class SettingsWindow : Window
         repair.Click += (_, _) => owner.OpenRepairGuide(); updates.Children.Add(repair);
         Text(updates, "Open the Windows Setup guide, then use Amplifier Setup under your usual Windows account and choose Repair. Your chats and settings are kept. This does not repair a remote computer.");
         Text(updates, "Desktop app: " + owner.DesktopVersion + "\nDesktop app updates are installed through Amplifier Setup. No desktop update check has been made.");
-        Text(updates, "Use the named computer’s settings above for its update channel, service and included tools.");
+        Text(updates, "The connected computer’s update channel and included tools remain in its web Settings.");
         owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;owner.Changed += UpdateContext;
-        Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;owner.Changed -= UpdateContext;foreach (var art in previews) art.Dispose(); };
-        LoadPreviews();UpdateServices();UpdateContext();ShowSection(WorkspaceSettingsSection.General);
+        LoadPreviews();UpdateServices();SetPresentation(null, true, WorkspaceSettingsSection.General);
     }
-    internal void SetContext(Registration? selected) { context = selected; UpdateContext(); }
-    internal void ShowSection(WorkspaceSettingsSection section) => tabs.SelectedItem = sections[section];
+    internal void SetPresentation(Registration? selected, bool offline, WorkspaceSettingsSection? section)
+    {
+        context = selected; Offline = offline;
+        groups.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
+        ShowSection(section); UpdateContext();
+    }
+    internal void ShowSection(WorkspaceSettingsSection? section)
+    {
+        Section = section;
+        page.Content = section is { } selected ? sections[selected] : index;
+        if (Offline && section is { } current)
+            groups.SelectedItem = groups.Items.Cast<ComboBoxItem>().Single(item => (WorkspaceSettingsSection)item.Tag == current);
+    }
     private void UpdateContext()
     {
         var selected = context is { } saved ? owner.Preferences.Services.FirstOrDefault(x => x.Id == saved.Id && x.Address == saved.Address && x.HostIdentity == saved.HostIdentity) : null;
-        var available = selected != null && owner.CanOpenHostSettings(selected);
-        var scope = selected == null ? "Desktop preferences stay on this PC. Choose a saved computer below Computers & connections for host settings."
-            : "Host settings: " + selected.Label + ". Desktop preferences below stay on this PC."
-                + (!available && owner.Preferences.LocalInstallation?.RegistrationId == selected.Id
-                    ? " Start or check this PC’s service in Updates & repair; local preferences remain available." : "");
-        foreach (var label in scopes) label.Text = scope;
-        foreach (var button in hostButtons) { button.Content = selected == null ? "Choose a computer for host settings" : "Open settings on " + selected.Label; button.IsEnabled = available; }
+        scope.Text = Offline
+            ? "Desktop preferences remain available. " + (selected == null ? "Choose a computer to open its settings." : "Settings on " + selected.Label + " are unavailable here. Use Start, Reconnect or Repair.")
+            : "Desktop preferences stay on this PC. The connected computer has its own settings.";
         localStatus.Text = owner.LocalStatus;
         foreach (var (action, button) in serviceButtons) button.IsEnabled = owner.CanChangeLocal(action);
+    }
+    public void Dispose()
+    {
+        if (closed) return;
+        closed = true; pairing?.Cancel();
+        owner.Changed -= UpdateNoticeModes; owner.Changed -= UpdateServices; owner.Changed -= UpdateContext;
+        foreach (var art in previews) art.Dispose();
     }
     private void Toggle(Panel panel, string label, bool initial, Action<bool> update)
     {
@@ -207,7 +222,6 @@ internal sealed class SettingsWindow : Window
             }
             Action("Open", () => owner.OpenComputer(registration.Id));
             Action("New window", () => owner.OpenComputer(registration.Id, newWindow: true));
-            Action("Settings", () => { SetContext(registration); ShowSection(WorkspaceSettingsSection.General); });
             var more = new Button { Content = "More", Margin = new Thickness(0, 0, 6, 6), IsEnabled = !owner.Preview };
             var menu = new ContextMenu(); more.ContextMenu = menu; more.Click += (_, _) => { menu.PlacementTarget = more; menu.IsOpen = true; }; actions.Children.Add(more);
             void MenuAction(string label, Action action)
@@ -226,7 +240,7 @@ internal sealed class SettingsWindow : Window
         var input = new TextBox { Text = registration.Name, MaxLength = 100, Margin = new Thickness(0, 0, 0, 14) };
         AutomationProperties.SetName(input, "Computer name");
         var panel = new StackPanel { Margin = new Thickness(22) }; panel.Children.Add(new Label { Content = "Computer name", Target = input }); panel.Children.Add(input);
-        var dialog = new Window { Owner = this, Title = "Rename computer", Content = panel, Width = 360, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var dialog = new Window { Owner = Window.GetWindow(this), Title = "Rename computer", Content = panel, Width = 360, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var save = new Button { Content = "Save", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(16, 6, 16, 6) };
         save.Click += (_, _) => { owner.Rename(registration, input.Text); dialog.Close(); }; panel.Children.Add(save);
         dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); }; dialog.ShowDialog();
