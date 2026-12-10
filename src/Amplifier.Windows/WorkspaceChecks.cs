@@ -34,12 +34,12 @@ internal static class WorkspaceChecks
         while (await browser.CoreWebView2.ExecuteScriptAsync(script) != expected)
         { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle: " + script); await Task.Delay(50); }
     }
-    private static T? Descendant<T>(DependencyObject node, bool visibleOnly = true) where T : DependencyObject
+    private static T? Descendant<T>(DependencyObject node, bool visibleOnly = true, Func<T, bool>? predicate = null) where T : DependencyObject
     {
         if (visibleOnly && node is UIElement element && element.Visibility != Visibility.Visible) return null;
-        if (node is T match) return match;
+        if (node is T match && (predicate == null || predicate(match))) return match;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            if (Descendant<T>(VisualTreeHelper.GetChild(node, i), visibleOnly) is { } child) return child;
+            if (Descendant<T>(VisualTreeHelper.GetChild(node, i), visibleOnly, predicate) is { } child) return child;
         return null;
     }
     private static WorkspaceWindow[] Windows() => Application.Current.Windows.OfType<WorkspaceWindow>().ToArray();
@@ -489,10 +489,13 @@ internal static class WorkspaceChecks
         var failed = Windows().Single(x => !previous.Contains(x));
         await Until(() => Descendant<System.Windows.Controls.TextBlock>(failed)?.Text.StartsWith(
             "Amplifier could not open its workspace.", StringComparison.Ordinal) == true);
-        var notice = Descendant<System.Windows.Controls.StackPanel>(failed)!;
-        Require(notice.Children.OfType<System.Windows.Controls.Button>().Select(x => x.Content as string)
-                .SequenceEqual(new[] { "Choose computer" }),
-            "An uncertain entry offered a generic retry.");
+        System.Windows.Controls.Button? reconnect = null;
+        await Until(() => (reconnect = Descendant<System.Windows.Controls.Button>(failed,
+            predicate: button => button.Content as string == "Reconnect")) != null);
+        Require(failed.OfflineSettings && failed.ShowingLocalSettings && !reconnect!.IsEnabled,
+            "An uncertain private entry offered generic reconnect or lost native Settings.");
+        await failed.ReconnectSettings();
+        Require(local.Entries == entries + 3, "Reconnect replayed an uncertain private entry.");
         failed.BringForward(); await Until(() => failed.IsActive);
         owner.OpenDefault();
         await owner.SwitchComputer(failed, remote.Id); await Ready(failed);

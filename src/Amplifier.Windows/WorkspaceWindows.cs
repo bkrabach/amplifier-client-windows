@@ -11,6 +11,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 
 namespace Amplifier.Windows;
@@ -136,6 +137,8 @@ internal sealed class WorkspaceWindow : Window
     public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration? registration, Uri? destination, bool chatWorkspace)
     {
         this.owner = owner; this.manager = manager; ChatWorkspace = chatWorkspace;
+        settingsPane.SetResourceReference(Border.BackgroundProperty, SystemColors.WindowBrushKey);
+        settingsLayout.SetResourceReference(TextElement.ForegroundProperty, SystemColors.WindowTextBrushKey);
         MinWidth = 480; MinHeight = 360;
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
         Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
@@ -274,7 +277,7 @@ internal sealed class WorkspaceWindow : Window
     internal async Task ReconnectSettings()
     {
         var captured = Registration;
-        if (closed || captured == null) return;
+        if (closed || captured == null || current is { CanReconnect: false }) return;
         reconnect.IsEnabled = false;
         try
         {
@@ -316,6 +319,7 @@ internal sealed class WorkspaceWindow : Window
             pages.Visibility = Visibility.Visible; ShowMountedSettings();
         }
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
+        if (!current.Available) ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General);
         RefreshComputers();
         current.RefreshPresentation();
     }
@@ -341,7 +345,7 @@ internal sealed class WorkspaceWindow : Window
         if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
             && owner.LocalObservation is { Ready: false }) { ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General); return; }
         start.IsEnabled = owner.CanChangeLocal("start");
-        reconnect.IsEnabled = !owner.Preview && Registration != null;
+        reconnect.IsEnabled = !owner.Preview && Registration != null && (current == null || current.CanReconnect);
         computers.Items.Clear();
         foreach (var computer in owner.Preferences.Services)
         {
@@ -380,6 +384,10 @@ internal sealed class WorkspaceView : IDisposable
     private Action? recovery;
     internal void Recover() { if (!disposed && window.IsCurrent(this)) recovery?.Invoke(); }
     internal bool Available => FailureMessage == null;
+    internal bool CanReconnect => !disposed && !enteringLocal && web.CoreWebView2 is { } core
+        && Uri.TryCreate(core.Source, UriKind.Absolute, out var source)
+        && WorkspacePolicy.Classify(endpoint, source) == WorkspaceNavigation.Inside
+        && !LocalBrowserEntry.IsEntryRoute(source);
     private bool updatingPresentation;
     private bool refreshAgain;
     private bool suspendingPresentation;
