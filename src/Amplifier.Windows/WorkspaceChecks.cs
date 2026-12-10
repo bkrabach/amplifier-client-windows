@@ -559,6 +559,7 @@ internal static class WorkspaceChecks
                 "Narrow Settings escaped the current window or added a second online chooser.");
             work.Width = Math.Max(1100, savedWidth); work.Height = savedHeight;
             await Until(() => !work.StackedSettings);
+            Require(NativeCaption(work), "Settings covered the native maximize caption control.");
             await workView.CoreWebView2.ExecuteScriptAsync("window.settingsGroup = 'appearance'; header();");
             await Until(() => work.LocalSettings.Section == WorkspaceSettingsSection.Appearance);
             await workView.CoreWebView2.ExecuteScriptAsync("amplifierWindow.postMessage({...lastHeaderLayout,revision:lastHeaderLayout.revision-1,settings:{group:'privacy'}})");

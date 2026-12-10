@@ -137,7 +137,7 @@ internal sealed class WorkspaceWindow : Window
     public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration? registration, Uri? destination, bool chatWorkspace)
     {
         this.owner = owner; this.manager = manager; ChatWorkspace = chatWorkspace;
-        settingsPane.SetResourceReference(Border.BackgroundProperty, SystemColors.WindowBrushKey);
+        settingsLayout.SetResourceReference(Panel.BackgroundProperty, SystemColors.WindowBrushKey);
         settingsLayout.SetResourceReference(TextElement.ForegroundProperty, SystemColors.WindowTextBrushKey);
         MinWidth = 480; MinHeight = 360;
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
