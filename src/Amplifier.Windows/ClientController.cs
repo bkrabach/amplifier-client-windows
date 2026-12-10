@@ -151,7 +151,8 @@ internal sealed class ClientController : IDisposable
                 && workspaces.Resume()) return;
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
             await PrepareComputer(selected);
-            workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
+            if (activation.ChatId is { } chat) workspaces.OpenChat(selected, chat, activation.NewWindow);
+            else workspaces.Open(selected, newWindow: activation.NewWindow);
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
     }

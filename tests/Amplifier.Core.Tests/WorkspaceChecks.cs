@@ -25,10 +25,26 @@ internal static class WorkspaceChecks
                 ["--url", "https://one.example"], ["--computer", "../x"], ["--chat", "chat"],
                 ["--computer"], ["--settings", "--background"], ["--background", "--new-window"],
                 ["--computer", first.Id, "--chat", "bad\ninput"], ["--new-window", "--new-window"],
-                ["--computer", first.Id, "--chat", new string('x', 513)], [null!] })
+                ["--computer", first.Id, "--chat", new string('x', 201)], [null!] })
                 Reject(() => WorkspaceActivation.Parse(args));
             Assert(WorkspaceActivation.Parse(["--background"]).Background);
             Assert(WorkspaceActivation.Parse(["--settings", "--preview"]).Settings);
+        });
+        Check("chat activation and direct destinations share the client's bounded ID rule", () =>
+        {
+            var maximum = new string('x', 200);
+            Assert(WorkspaceActivation.Parse(["--computer", first.Id, "--chat", maximum]).ChatId == maximum);
+            Assert(WorkspacePolicy.ChatDestination(first, maximum).Query == "?chat=" + maximum);
+            foreach (var invalid in new[] { "", new string('x', 201), "bad\0id", "bad\nid", "bad\u007fid" })
+            {
+                Reject(() => WorkspaceActivation.Parse(["--computer", first.Id, "--chat", invalid]));
+                Reject(() => WorkspacePolicy.ChatDestination(first, invalid));
+            }
+            Reject(() => WorkspacePolicy.ChatDestination(first, null!));
+            var encoded = WorkspacePolicy.ChatDestination(first, "/odd & name?#");
+            Assert(encoded.Query == "?chat=%2Fodd%20%26%20name%3F%23");
+            Assert(encoded.AbsolutePath == "/" && encoded.Fragment == "" && encoded.UserInfo == "");
+            Assert(WorkspacePolicy.Classify(new Endpoint(first.Address), encoded) == WorkspaceNavigation.Inside);
         });
         Check("installer activation stays separate from presentation and arbitrary native paths", () =>
         {

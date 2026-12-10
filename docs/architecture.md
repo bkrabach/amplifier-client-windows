@@ -66,13 +66,41 @@ folders use the SHA-256 of registration ID, normalized origin and host binding.
 Two registrations on the same origin deliberately retain separate account sessions.
 Each window retains its visited computer views in memory; this is rendering
 state, not another computer registry. The Computers menu switches that window to
-the chosen view without reloading either page or losing drafts. Explicit New
-window stays separate. An exact chat reuses a matching retained view, or creates a
-new window; default opening brings the most recently active workspace forward without
-selecting a computer, navigating or checking its service. The preferred computer applies
+the chosen view without reloading either page or losing drafts. An exact chat
+activation reuses the most recently active workspace whose currently displayed
+`SessionKey` matches the captured registration. A hidden retained view never
+retargets a window displaying another computer. The window's stable `ChatWorkspace`
+purpose keeps Settings and Reset windows separate even after their entry query is
+consumed. With no matching workspace, the existing cold chat URL opens a window;
+explicit New window still creates an independent one. Default opening brings the
+most recently active workspace forward without selecting a computer, navigating
+or checking its service. The preferred computer applies
 when no workspace is open or when a new window is explicitly requested. Changing preferred computer
 never changes an existing window. Forget asks before closing that computer's views;
 its saved replies and private session data are retained, never retargeted.
+
+`WorkspaceView` installs its embedded chat-launch adapter before the first
+navigation, awaiting WebView2's document-start registration. The adapter runs only
+in the bound top-level workspace document. It supplies `launchQueue.setConsumer`
+when absent; when WebView2 exposes that API, it preserves the native queue object
+and delegates consumer registration and native deliveries. A synthetic initial
+URL receipt primes the shared client's cold-launch deduplication if native
+registration supplies no synchronous receipt. If the first native callback is
+URL-only and matches that initial URL, it is treated as the delayed initial
+receipt; the standard API supplies no startup identity. A different first callback,
+callbacks carrying files and all later native callbacks are forwarded unchanged.
+
+Warm delivery passes only the captured chat URL to the existing shared-client
+receiver. It does not reload the document, directly select a session, or send a
+native command. The shared client's ordinary navigation owns drafts, Settings
+confirmation, errors and explicit retry. Only the latest undelivered target is
+retained while the document or consumer starts. Registration, document identity
+and activation order bind that handoff; switching computers or closing the view
+invalidates pending delivery. Leaving a document (`pagehide`) clears its queued
+target and rotates its document identity. A retained document can accept a new
+explicit target on return, but no delivery captured before it was left. This
+transient intent adds no saved queue, timer or semantic retry. Source and adapter
+checks remain separate from actual Windows workspace qualification.
 
 Only same-origin navigation stays embedded. External HTTP(S) user navigation opens
 in the normal browser, and redirected external navigation requires a click. Other

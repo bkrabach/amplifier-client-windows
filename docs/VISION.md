@@ -7,9 +7,13 @@ These Windows choices refine that direction; implementation is not delivery evid
 
 Open the host-served web client in WebView2. Each registered computer/account has
 its own persistent sign-in session. Existing browser profiles and chat-pairing
-tokens are never copied into it. Open another computer or exact chat without
-replacing an unfinished window. Repeated ordinary opens bring its existing window
-forward without reloading. External websites open in the person's default browser.
+tokens are never copied into it. Opening an exact chat brings forward the most
+recently active workspace already displaying that computer/account and selects
+the chat without reloading. Otherwise it opens a window for that computer.
+The shared client keeps drafts and handles unfinished Settings changes through
+its normal navigation. Settings and Reset windows remain separate; New window is
+an explicit choice. Repeated ordinary opens preserve the existing page. External
+websites open in the person's default browser.
 
 The shared workspace fills the window, including its themed header. Windows keeps
 its real caption controls, resizing, Snap and system menu. One compact computer

@@ -48,7 +48,21 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         var key = WorkspacePolicy.SessionKey(registration);
         var existing = !newWindow ? windows.LastOrDefault(x => x.Contains(key, target)) : null;
         if (existing != null) { existing.Present(registration, target); existing.BringForward(); return; }
-        var window = new WorkspaceWindow(owner, this, registration, target ?? origin.Origin);
+        Create(registration, target ?? origin.Origin, chatWorkspace: target == null);
+    }
+    public void OpenChat(Registration registration, string id, bool newWindow = false)
+    {
+        var target = WorkspacePolicy.ChatDestination(registration, id);
+        var key = WorkspacePolicy.SessionKey(registration);
+        // A retained hidden computer is not the computer the person is using.
+        // Editor windows keep their purpose after the host consumes their URL.
+        var existing = !newWindow ? windows.LastOrDefault(x => x.ChatWorkspace && x.SessionKey == key) : null;
+        if (existing != null) { existing.OpenChat(target); existing.BringForward(); return; }
+        Create(registration, target, chatWorkspace: true);
+    }
+    private void Create(Registration registration, Uri destination, bool chatWorkspace)
+    {
+        var window = new WorkspaceWindow(owner, this, registration, destination, chatWorkspace);
         windows.Add(window);
         window.Activated += (_, _) => { windows.Remove(window); windows.Add(window); };
         window.Closed += (_, _) => windows.Remove(window);
@@ -76,14 +90,15 @@ internal sealed class WorkspaceWindow : Window
     public string RegistrationId => current.Registration.Id;
     public string SessionKey => current.SessionKey;
     public Uri Destination => current.Destination;
+    public bool ChatWorkspace { get; }
     internal bool IntegratedHeader => chrome.Integrated;
     internal void ToggleFullScreen() => chrome.ToggleFullScreen();
     public bool HasRegistration(string id) => views.Values.Any(x => x.Registration.Id == id);
     public bool Contains(string key, Uri? target) => views.TryGetValue(key, out var view) && (target == null || view.Destination == target);
 
-    public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination)
+    public WorkspaceWindow(ClientController owner, WorkspaceWindows manager, Registration registration, Uri destination, bool chatWorkspace)
     {
-        this.owner = owner; this.manager = manager;
+        this.owner = owner; this.manager = manager; ChatWorkspace = chatWorkspace;
         MinWidth = 480; MinHeight = 360;
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
         Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
@@ -157,11 +172,15 @@ internal sealed class WorkspaceWindow : Window
         }
         else if (destination != null && view.Destination != destination)
             throw new InvalidOperationException("Open that chat in another window to keep the current draft.");
-        if (current != view) { current?.SuspendPresentation(); chrome.Reset(); }
+        if (current != view) { current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset(); }
         current = view;
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
         RefreshComputers();
         current.RefreshPresentation();
+    }
+    internal void OpenChat(Uri target)
+    {
+        if (!closed && ChatWorkspace) current.OpenChat(target);
     }
     public void RemoveRegistration(string id)
     {
@@ -214,6 +233,10 @@ internal sealed class WorkspaceView : IDisposable
     private bool suspendingPresentation;
     private Uri? pendingEntry;
     private bool enteringLocal;
+    private Uri? pendingChat;
+    private string? chatDocument;
+    private long chatNavigation;
+    private long chatRevision;
     private long revision;
     private string? lastPresentation;
     private WindowRect? titleArea;
@@ -248,6 +271,11 @@ internal sealed class WorkspaceView : IDisposable
             var core = web.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = true;
+            using (var source = typeof(WorkspaceView).Assembly.GetManifestResourceStream("Amplifier.Windows.WorkspaceChatLaunch.js")
+                ?? throw new InvalidDataException("The chat launch adapter is missing."))
+            using (var reader = new StreamReader(source))
+                await core.AddScriptToExecuteOnDocumentCreatedAsync($"({await reader.ReadToEndAsync()})({JsonSerializer.Serialize(endpoint.ToString())});");
+            if (disposed) return;
             // Composition avoids child-HWND airspace above the native caption buttons.
             // The bounded layout supplies hit tests; do not also enable engine dragging.
             core.Settings.IsNonClientRegionSupportEnabled = false;
@@ -265,11 +293,12 @@ internal sealed class WorkspaceView : IDisposable
                     var issuedHere = !e.IsRedirected && pendingEntry?.AbsoluteUri == target.AbsoluteUri;
                     pendingEntry = null;
                     if (!issuedHere) { e.Cancel = true; return; }
+                    BeginChatDocument();
                     SuspendPresentation(); documentReady = false;
                     return;
                 }
                 var route = WorkspacePolicy.Classify(endpoint, target);
-                if (route == WorkspaceNavigation.Inside) { SuspendPresentation(); documentReady = false; return; }
+                if (route == WorkspaceNavigation.Inside) { BeginChatDocument(); SuspendPresentation(); documentReady = false; return; }
                 e.Cancel = true;
                 if (route == WorkspaceNavigation.Browser && e.IsUserInitiated) owner.Open(target);
                 else if (route == WorkspaceNavigation.Browser) ShowNotice("This page wants to open another website.", "Open in browser", () => owner.Open(target));
@@ -283,7 +312,7 @@ internal sealed class WorkspaceView : IDisposable
             };
             // CoreWebView2's event is top-level only. No frame message receivers or host objects.
             core.WebMessageReceived += (_, e) => ReceivePresentation(e);
-            core.DOMContentLoaded += (_, _) => { documentReady = true; RefreshPresentation(); };
+            core.DOMContentLoaded += async (_, _) => { documentReady = true; RefreshPresentation(); await BindChatDocument(); };
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
@@ -294,13 +323,15 @@ internal sealed class WorkspaceView : IDisposable
                     case WorkspaceNavigation.Browser: owner.Open(target); break;
                 }
             };
-            core.NavigationCompleted += (_, e) =>
+            core.NavigationCompleted += async (_, e) =>
             {
                 if (e.IsSuccess)
                 {
                     if (Uri.TryCreate(core.Source, UriKind.Absolute, out var target) && !LocalBrowserEntry.IsEntryRoute(target))
                         enteringLocal = false;
                     notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation();
+                    // Back/forward may restore a retained document without DOMContentLoaded.
+                    if (chatDocument == null) await BindChatDocument();
                 }
                 else if (enteringLocal)
                 {
@@ -330,6 +361,78 @@ internal sealed class WorkspaceView : IDisposable
     public void Back() { if (!enteringLocal && web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
     public void Forward() { if (!enteringLocal && web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
     public void Reload() { if (!enteringLocal) web.CoreWebView2?.Reload(); }
+    internal void OpenChat(Uri target)
+    {
+        if (disposed || !window.IsCurrent(this) || WorkspacePolicy.Classify(endpoint, target) != WorkspaceNavigation.Inside) return;
+        pendingChat = target;
+        chatRevision++;
+        DeliverChatLaunch();
+    }
+    private void BeginChatDocument()
+    {
+        // A new document cannot inherit an already handed-off warm activation.
+        // A not-yet-delivered target may still cross the ordinary sign-in page.
+        chatDocument = null;
+        chatNavigation++;
+    }
+    private async Task BindChatDocument()
+    {
+        if (disposed || web.CoreWebView2 is not { } core) return;
+        var navigation = chatNavigation;
+        try
+        {
+            var origin = JsonSerializer.Serialize(endpoint.ToString());
+            var value = await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}} && location.pathname === '/'
+                  ? window.__amplifierChatLaunch?.document ?? null : null
+                """);
+            if (disposed || navigation != chatNavigation) return;
+            chatDocument = JsonSerializer.Deserialize<string>(value);
+            DeliverChatLaunch();
+        }
+        catch (Exception) { /* A replaced or failed document has no launch receiver. */ }
+    }
+    private async void DeliverChatLaunch()
+    {
+        if (disposed || pendingChat is not { } target || chatDocument is not { } document
+            || !window.IsCurrent(this) || web.CoreWebView2 is not { } core) return;
+        // The document adapter accepts only this URL handoff. The shared client
+        // alone reports the eventual chat-selection outcome; no server success is inferred.
+        pendingChat = null;
+        var selected = chatRevision;
+        var navigation = chatNavigation;
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        try
+        {
+            var result = await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}} && location.pathname === '/'
+                  && window.__amplifierChatLaunch?.offer({{JsonSerializer.Serialize(document)}}, {{selected}}, {{JsonSerializer.Serialize(target.AbsoluteUri)}})
+                """);
+            if (result != "true" && !disposed && navigation == chatNavigation && selected == chatRevision && window.IsCurrent(this))
+                MessageBox.Show("Amplifier could not open that chat. Your current workspace was kept.", "Amplifier");
+        }
+        catch (Exception)
+        {
+            // No replay after uncertainty. A newer link is a new explicit navigation.
+            if (!disposed && navigation == chatNavigation && selected == chatRevision && window.IsCurrent(this))
+                MessageBox.Show("Amplifier could not open that chat. Your current workspace was kept.", "Amplifier");
+        }
+    }
+    internal async void RetireChatLaunch()
+    {
+        pendingChat = null;
+        var retired = ++chatRevision;
+        if (disposed || chatDocument is not { } document || web.CoreWebView2 is not { } core) return;
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        try
+        {
+            await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}}
+                  && window.__amplifierChatLaunch?.cancel({{JsonSerializer.Serialize(document)}}, {{retired}})
+                """);
+        }
+        catch (Exception) { /* Closing or replacing the document already discards its queue. */ }
+    }
     public void SuspendPresentation()
     {
         revision++; lastPresentation = null; titleArea = null;
@@ -439,5 +542,5 @@ internal sealed class WorkspaceView : IDisposable
         // hide its pixels without removing the bounds behind the notice.
         web.Visibility = Visibility.Hidden; notice.Visibility = Visibility.Visible;
     }
-    public void Dispose() { disposed = true; pendingEntry = null; web.Dispose(); }
+    public void Dispose() { pendingChat = null; chatDocument = null; chatRevision++; disposed = true; pendingEntry = null; web.Dispose(); }
 }

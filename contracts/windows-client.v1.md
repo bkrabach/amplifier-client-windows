@@ -31,7 +31,15 @@ Source implementation, physical acceptance and published delivery are distinct.
 - **WP6: Native workspace.** One registry feeds windows, Settings and Tempo.
   Persistent web sessions are isolated by registration and host binding. Exact
   destinations stay captured; ordinary reopening preserves the existing view and
-  draft. Switching computers in a window restores each retained view without
+  draft. Chat activation brings forward the most recently active workspace already
+  displaying that registration/account and selects the requested chat without
+  reloading. With no match, it opens a window for that computer. A hidden retained
+  computer does not retarget another computer's visible window. Settings and Reset
+  windows stay separate. The shared client's normal navigation preserves drafts,
+  confirms unfinished Settings changes and reports unavailable targets. Switching
+  computers, leaving a document or closing a view invalidates its pending chat
+  activation; returning does not replay it.
+  Switching computers in a window restores each retained view without
   reloading. Explicit new windows are supported. External websites use the default
   browser. A single themed header retains real Windows caption controls, Snap,
   movement, resizing and accessible keyboard navigation. Its compact computer

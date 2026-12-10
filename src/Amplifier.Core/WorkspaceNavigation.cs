@@ -26,7 +26,7 @@ public sealed record WorkspaceActivation(string? ComputerId = null, string? Chat
                     if (++i == args.Length || !Guid.TryParseExact(args[i], "N", out _)) throw new ArgumentException("Choose a saved computer.");
                     computer = args[i]; break;
                 case "--chat":
-                    if (++i == args.Length || string.IsNullOrWhiteSpace(args[i]) || args[i].Length > 512)
+                    if (++i == args.Length || !WorkspacePolicy.ValidChatId(args[i]))
                         throw new ArgumentException("Invalid chat destination.");
                     chat = args[i]; break;
                 default: throw new ArgumentException("Unknown Amplifier shortcut option.");
@@ -56,6 +56,12 @@ public enum WorkspaceSettingsSection { General, AI, Computers, Appearance, Updat
 
 public static class WorkspacePolicy
 {
+    public static bool ValidChatId(string? value) => !string.IsNullOrEmpty(value) && value.Length <= 200
+        && !value.Any(char.IsControl);
+
+    public static Uri ChatDestination(Registration registration, string id) => ValidChatId(id)
+        ? new Endpoint(registration.Address).Chat(id) : throw new ArgumentException("Invalid chat destination.");
+
     public static string SettingsTitle(WorkspaceSettingsSection section) => section switch {
         WorkspaceSettingsSection.General => "General", WorkspaceSettingsSection.AI => "AI & tools",
         WorkspaceSettingsSection.Computers => "Computers & connections",

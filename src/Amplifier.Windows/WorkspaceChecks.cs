@@ -143,10 +143,18 @@ internal static class WorkspaceChecks
             owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
             var secondFirst = Windows().Single(x => x != firstWindow && x.RegistrationId == first.Id); var secondView = await Ready(secondFirst);
             Require(await secondView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Same connection lost sign-in storage.");
-            owner.Activate(new(first.Id, "exact&chat")); await Until(() => Windows().Length == 4);
-            var chat = Windows().Single(x => x.Destination.Query.Contains("exact%26chat", StringComparison.Ordinal)); await Ready(chat);
-            owner.Activate(new(first.Id, "exact&chat")); Require(Windows().Length == 4, "Exact chat opening duplicated the existing window.");
+            secondFirst.BringForward(); await Until(() => secondFirst.IsActive);
+            await secondView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft = 'second draft'; window.documentMarker = {}; window.savedMarker = documentMarker;");
+            owner.Activate(new(first.Id, "exact&chat"));
+            await UntilScript(secondView, "window.selectedChat", "\"exact&chat\"");
+            Require(Windows().Length == 3 && ReferenceEquals(await Ready(secondFirst), secondView)
+                && await secondView.CoreWebView2.ExecuteScriptAsync("documentMarker === savedMarker && unsentDraft === 'second draft'") == "true",
+                "Warm chat activation replaced its window, document or draft.");
+            owner.Activate(new(first.Id, "other-chat"));
+            await UntilScript(secondView, "window.selectedChat", "\"other-chat\"");
+            Require(Windows().Length == 3, "A different chat duplicated the matching computer window.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft") == "\"kept\"", "Targeted navigation replaced the first draft.");
+            await ChatLaunchChecks(owner, first, other, secondFirst, secondView, entryPage);
             ClientActivation? received = null;
             var pipeName = ActivationPipe.Name(preview: true) + ".Check." + Guid.NewGuid().ToString("N");
             using (var pipe = new ActivationPipe(pipeName, command => { received = command; return Task.CompletedTask; }))
@@ -154,8 +162,8 @@ internal static class WorkspaceChecks
                 var intent = new ClientActivation(new(first.Id, "exact&chat"));
                 await ActivationPipe.Forward(pipeName, intent); Require(received == intent, "Second-launch destination changed.");
             }
-            firstWindow.Close(); Require(Windows().Length == 3, "Closing one workspace affected another.");
-            owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 4);
+            firstWindow.Close(); Require(Windows().Length == 2, "Closing one workspace affected another.");
+            owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
             var reopened = await Ready(Windows().Last());
             Require(await reopened.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "\"one\"", "Closing a window lost persistent sign-in storage.");
             Require(local.Observations == 0 && local.Changes == 0 && local.Entries == 0,
@@ -331,6 +339,7 @@ internal static class WorkspaceChecks
             }
             Require(local.Changes == 10 && owner.DesktopVersion.Length > 0, "Opening Settings changed the service or lost the native version.");
             settings.Close();
+            await ChatAdapterNative(owner, first, state);
         }
         catch (Exception error)
         {
@@ -376,6 +385,7 @@ internal static class WorkspaceChecks
                 privateProfileRemoved = cleaned, failureType = failure?.GetType().Name,
                 syntheticLocalLifecycle = failure == null,
                 syntheticLocalEntryNavigation = failure == null,
+                warmChatWindowReuse = failure == null, nativeLaunchQueueDelegation = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and HTTP loopback pages; fake local owner and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account or managed service acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
@@ -413,12 +423,17 @@ internal static class WorkspaceChecks
             "The one-use entry or intermediate login replaced the saved workspace destination.");
         Require(page.Logins == logins + 1 && page.Redemptions == redemptions,
             "The synthetic login did not wait for its single redemption.");
+        owner.Activate(new(computer.Id, "during-login-old"));
+        owner.Activate(new(computer.Id, "during-login-latest"));
         await core.ExecuteScriptAsync("window.completeSyntheticEntry(); undefined");
         Require(ReferenceEquals(await Ready(window), view), "Redemption replaced the intended WebView2 view.");
         await Until(() => window.Destination == requested && page.Redemptions == redemptions + 1);
         Require(core.Source == requested.AbsoluteUri && safeDestination
             && File.ReadAllBytes(Path.Combine(state, "preferences.json")).SequenceEqual(savedPreferences),
             "Entry navigation changed saved preferences or lost its ordinary destination.");
+        await UntilScript(view, "window.selectedChat", "\"during-login-latest\"");
+        Require(local.Entries == entries + 1,
+            "A target received during sign-in reissued the local browser entry.");
         await core.ExecuteScriptAsync("window.unsentDraft = 'local entry draft'");
         window.BringForward(); await Until(() => window.IsActive);
         owner.OpenDefault();
@@ -468,10 +483,110 @@ internal static class WorkspaceChecks
             "A closed view navigated after its late reply, or an uncertain entry was replayed.");
         local.FailEntry = false; failed.Close();
     }
+    private static async Task ChatLaunchChecks(ClientController owner, Registration first, Registration other,
+        WorkspaceWindow work, WorkspaceBrowser workView, SyntheticEntryPage page)
+    {
+        var originals = Windows().ToHashSet();
+        var captured = new Registration(Guid.NewGuid().ToString("N"), first.Address, "Captured account");
+        owner.Preferences.Services.Add(captured);
+        try
+        {
+            owner.OpenHostSettings(first, WorkspaceSettingsSection.General);
+            await Until(() => Windows().Length == originals.Count + 1);
+            var editor = Windows().Single(x => !originals.Contains(x)); var editorView = await Ready(editor);
+            await editorView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft = 'settings edit'; history.replaceState(null, '', '/');");
+            editor.BringForward(); await Until(() => editor.IsActive);
+            owner.Activate(new(first.Id, "after-settings"));
+            await UntilScript(workView, "window.selectedChat", "\"after-settings\"");
+            Require(!editor.ChatWorkspace && Windows().Length == originals.Count + 1
+                && await editorView.CoreWebView2.ExecuteScriptAsync("unsentDraft") == "\"settings edit\"",
+                "A consumed Settings URL made its editor a chat workspace.");
+            editor.Close();
+
+            owner.OpenComputer(captured.Id, newWindow: true); await Until(() => Windows().Length == originals.Count + 1);
+            var hidden = Windows().Single(x => !originals.Contains(x)); var hiddenView = await Ready(hidden);
+            Require(await hiddenView.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('account')") == "null",
+                "A chat activation crossed same-origin account registrations.");
+            await hiddenView.CoreWebView2.ExecuteScriptAsync("window.unsentDraft = 'hidden draft';");
+            await owner.SwitchComputer(hidden, other.Id); await Ready(hidden);
+            owner.Activate(new(captured.Id, "cold-captured")); await Until(() => Windows().Length == originals.Count + 2);
+            var cold = Windows().Single(x => x != hidden && !originals.Contains(x)); var coldView = await Ready(cold);
+            await UntilScript(coldView, "window.selectedChat", "\"cold-captured\"");
+            Require(hidden.RegistrationId == other.Id && cold.RegistrationId == captured.Id
+                && await hiddenView.CoreWebView2.ExecuteScriptAsync("unsentDraft") == "\"hidden draft\"",
+                "A hidden retained computer was retargeted by a chat activation.");
+            owner.Activate(new(captured.Id, "explicit-separate", NewWindow: true));
+            await Until(() => Windows().Length == originals.Count + 3);
+            var separate = Windows().Single(x => !originals.Contains(x) && x != hidden && x != cold); await Ready(separate);
+            Require(separate.ChatWorkspace, "Explicit New Window lost its workspace purpose.");
+            separate.Close(); cold.Close(); hidden.Close();
+
+            page.HoldLaunchConsumer = true;
+            owner.OpenComputer(captured.Id, newWindow: true); await Until(() => Windows().Length == originals.Count + 1);
+            var loading = Windows().Single(x => !originals.Contains(x)); var loadingView = await Ready(loading);
+            owner.Activate(new(captured.Id, "older")); owner.Activate(new(captured.Id, "latest"));
+            await loadingView.CoreWebView2.ExecuteScriptAsync("beginLaunchConsumer();");
+            await UntilScript(loadingView, "JSON.stringify(launchChats)", "\"[\\\"latest\\\"]\"");
+            loading.Close();
+
+            owner.OpenComputer(captured.Id, newWindow: true); await Until(() => Windows().Length == originals.Count + 1);
+            var retiring = Windows().Single(x => !originals.Contains(x)); var retiringView = await Ready(retiring);
+            owner.Activate(new(captured.Id, "must-not-arrive"));
+            await owner.SwitchComputer(retiring, other.Id); await Ready(retiring);
+            await retiringView.CoreWebView2.ExecuteScriptAsync("beginLaunchConsumer();");
+            Require(await retiringView.CoreWebView2.ExecuteScriptAsync("JSON.stringify(launchChats)") == "\"[]\"",
+                "A queued chat arrived after its computer was switched away.");
+            retiring.Close();
+        }
+        finally
+        {
+            page.HoldLaunchConsumer = false;
+            foreach (var window in Windows().Where(x => !originals.Contains(x)).ToArray()) window.Close();
+            owner.Preferences.Services.Remove(captured);
+            work.BringForward();
+        }
+    }
+    private static async Task ChatAdapterNative(ClientController owner, Registration registration, string state)
+    {
+        var before = Windows();
+        using var manager = new WorkspaceWindows(owner, Path.Combine(state, "launch-adapter"));
+        manager.Open(registration, new Uri(registration.Address + "/launch-adapter"), newWindow: true);
+        var window = Windows().Single(x => !before.Contains(x)); var view = await Ready(window);
+        using var stream = typeof(WorkspaceView).Assembly.GetManifestResourceStream("Amplifier.Windows.WorkspaceChatLaunch.js")!;
+        using var reader = new StreamReader(stream);
+        var source = await reader.ReadToEndAsync();
+        var result = await view.CoreWebView2.ExecuteScriptAsync($$$"""
+            (() => {
+              history.replaceState(null, '', '/?chat=initial');
+              const native = {calls:0, setConsumer(callback) { this.calls++; this.callback=callback; return 73; }};
+              Object.defineProperty(window, 'launchQueue', {value:native, configurable:true});
+              ({{{source}}})(location.origin);
+              const observed=[];
+              const returned=launchQueue.setConsumer(params=>observed.push(params.targetURL));
+              const bridge=window.__amplifierChatLaunch;
+              const initial=location.href, later=location.origin+'/?chat=later';
+              bridge.offer(bridge.document, 1, later);
+              native.callback({targetURL:initial}); // A delayed first native startup is the same initial receipt.
+              const afterInitial=observed.slice();
+              native.callback({targetURL:initial}); // A later native launch is preserved.
+              return launchQueue===native && native.calls===1 && returned===73
+                && JSON.stringify(afterInitial)===JSON.stringify([initial,later])
+                && JSON.stringify(observed)===JSON.stringify([initial,later,initial]);
+            })();
+            """);
+        Require(result == "true" && !window.ChatWorkspace,
+            "The launch adapter replaced the native queue or lost its initial/late launch behavior.");
+        window.Close();
+        manager.Open(registration, new Uri(registration.Address + "/?reset=1"), newWindow: true);
+        var reset = Windows().Single(x => !before.Contains(x)); var resetView = await Ready(reset);
+        await resetView.CoreWebView2.ExecuteScriptAsync("history.replaceState(null, '', '/');");
+        Require(!reset.ChatWorkspace, "Consuming a Reset URL changed the window's stable purpose.");
+    }
     private sealed class SyntheticEntryPage
     {
         public string Next = "/";
         public int Logins, Redemptions;
+        public bool HoldLaunchConsumer;
     }
     private sealed class SyntheticInstalledService : IInstalledLocalService
     {
@@ -556,6 +671,13 @@ internal static class WorkspaceChecks
                         <!doctype html><html><title>Amplifier test</title><body style="margin:0">
                         <h1 id="workspace-check">Amplifier workspace</h1><textarea aria-label="Draft"></textarea>
                         <script>
+                        window.launchChats = [];
+                        window.beginLaunchConsumer = () => window.launchQueue?.setConsumer?.(params => {
+                          const url = new URL(params.targetURL);
+                          const chat = url.searchParams.get('chat');
+                          if (chat) { window.selectedChat = chat; window.launchChats.push(chat); }
+                        });
+                        /* LAUNCH_CONSUMER */
                         function header() {
                           const adapter = window.amplifierWindow, state = adapter?.getState();
                           if (!state) return;
@@ -570,6 +692,7 @@ internal static class WorkspaceChecks
                         addEventListener('resize', header); header();
                         </script></body></html>
                         """;
+                    body = body.Replace("/* LAUNCH_CONSUMER */", entry.HoldLaunchConsumer ? "" : "beginLaunchConsumer();");
                     var contentType = "text/html; charset=utf-8";
                     if (requestText.StartsWith("GET /login ", StringComparison.Ordinal))
                     {
