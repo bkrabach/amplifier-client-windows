@@ -239,12 +239,13 @@ internal sealed class WorkspaceWindow : Window
         var target = WorkspacePolicy.SettingsDestination(selected, saved, section);
         if (current == null) Present(selected);
         offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
+        current!.RefreshPresentation();
         current!.OpenChat(target);
     }
     private void ShowOfflineSettings(WorkspaceSettingsSection section)
     {
         mountedSettings = null; offlineSettings = true;
-        current?.RetireChatLaunch(); chrome.Reset(); pages.Visibility = Visibility.Hidden;
+        current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset(); pages.Visibility = Visibility.Hidden;
         LocalSettings.SetPresentation(Registration, true, section); settingsPane.Visibility = Visibility.Visible;
         offlineMessage.Text = current?.FailureMessage ?? owner.LocalStatus;
         viewRecovery.Content = current?.RecoveryLabel;
@@ -634,7 +635,7 @@ internal sealed class WorkspaceView : IDisposable
     {
         if (label != null) computerName = label;
         if (updatingPresentation) { refreshAgain = true; return; }
-        if (disposed || suspendingPresentation || !documentReady || !window.IsCurrent(this) || web.CoreWebView2 is not { } core
+        if (disposed || suspendingPresentation || !documentReady || !window.IsCurrent(this) || window.OfflineSettings || web.CoreWebView2 is not { } core
             || !Uri.TryCreate(core.Source, UriKind.Absolute, out var source)
             || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside || web.ActualWidth <= 0 || web.ActualHeight <= 0) return;
         titleArea = window.TitleArea(this);
@@ -665,7 +666,7 @@ internal sealed class WorkspaceView : IDisposable
     }
     private void ReceivePresentation(CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (disposed || !documentReady || !window.IsCurrent(this) || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source)
+        if (disposed || !documentReady || !window.IsCurrent(this) || window.OfflineSettings || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source)
             || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside
             || web.CoreWebView2?.Source != args.Source || lastPresentation == null) return;
         // Chromium can emit its resize before the native zoom/size notification

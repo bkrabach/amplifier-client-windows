@@ -360,6 +360,18 @@ internal static class WorkspaceChecks
             Require(Windows().Length == 1 && settingsWindow.RegistrationId == localComputer.Id
                 && settings.Section == WorkspaceSettingsSection.Privacy && local.Changes == 11,
                 "Reconnect did not retain the current window, captured computer or chosen Settings group.");
+            var settingsEntries = local.Entries;
+            await settingsView.CoreWebView2.ExecuteScriptAsync("window.settingsDocument = {}; window.savedSettingsDocument = settingsDocument;");
+            local.State = "stopped"; await owner.CheckLocalStatus();
+            await UntilScript(settingsView, "window.amplifierWindow === null", "true");
+            Require(settingsWindow.OfflineSettings && local.Changes == 11,
+                "Native-only Settings left the hidden page's presentation receiver active or started its service.");
+            local.State = "running"; await owner.CheckLocalStatus();
+            await settingsWindow.ReconnectSettings();
+            await Until(() => !settingsWindow.OfflineSettings && settingsWindow.ShowingLocalSettings);
+            Require(ReferenceEquals(await Ready(settingsWindow), settingsView) && local.Entries == settingsEntries
+                && await settingsView.CoreWebView2.ExecuteScriptAsync("settingsDocument === savedSettingsDocument") == "true",
+                "Reconnecting a retained workspace reloaded its document or reissued private sign-in.");
             settingsWindow.Close();
             await ChatAdapterNative(owner, first, state);
         }
