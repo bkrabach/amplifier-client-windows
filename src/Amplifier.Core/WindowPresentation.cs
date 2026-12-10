@@ -9,18 +9,20 @@ public readonly record struct WindowRect(double X, double Y, double Width, doubl
         && other.X + other.Width <= X + Width + .5 && other.Y + other.Height <= Y + Height + .5;
 }
 
-public sealed record WindowPresentationMessage(string Type, IReadOnlyList<WindowRect> DragRegions, string? Background, WindowRect? Anchor, bool CurrentViewport = true);
+public sealed record WindowSettings(WorkspaceSettingsSection? Group);
+public sealed record WindowPresentationMessage(string Type, IReadOnlyList<WindowRect> DragRegions, string? Background, WindowRect? Anchor,
+    bool CurrentViewport = true, WindowSettings? Settings = null);
 
 public static class WindowPresentation
 {
-    public static WindowPresentationMessage? Read(string json, long revision, double width, double height, WindowRect? titleArea)
+    public static WindowPresentationMessage? Read(string json, long revision, double width, double height, WindowRect? titleArea, int version = 1)
     {
-        if (json.Length > 16384 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
+        if (version is not (1 or 2) || json.Length > 16384 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
         try
         {
             using var parsed = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
             var value = parsed.RootElement;
-            if (value.ValueKind != JsonValueKind.Object || value.GetProperty("version").GetInt32() != 1
+            if (value.ValueKind != JsonValueKind.Object || value.GetProperty("version").GetInt32() != version
                 || value.GetProperty("revision").GetInt64() != revision) return null;
             var type = value.GetProperty("type").GetString();
             var viewport = new WindowRect(0, 0, width, height);
@@ -29,7 +31,22 @@ public static class WindowPresentation
                 var anchor = Rect(value.GetProperty("anchor"));
                 return anchor is { } rect && viewport.Contains(rect) ? new(type, [], null, rect) : null;
             }
-            if (type != "layout" || !Keys(value, "version", "revision", "type", "viewport", "dragRegions", "background")) return null;
+            if (type != "layout" || !(version == 1
+                ? Keys(value, "version", "revision", "type", "viewport", "dragRegions", "background")
+                : Keys(value, "version", "revision", "type", "viewport", "dragRegions", "background", "settings"))) return null;
+            WindowSettings? settings = null;
+            if (version == 2 && value.GetProperty("settings") is var mounted && mounted.ValueKind != JsonValueKind.Null)
+            {
+                if (!Keys(mounted, "group")) return null;
+                var group = mounted.GetProperty("group");
+                WorkspaceSettingsSection? section = group.ValueKind == JsonValueKind.Null ? null : group.GetString() switch {
+                    "general" => WorkspaceSettingsSection.General, "ai" => WorkspaceSettingsSection.AI,
+                    "computers" => WorkspaceSettingsSection.Computers, "appearance" => WorkspaceSettingsSection.Appearance,
+                    "updates" => WorkspaceSettingsSection.Updates, "privacy" => WorkspaceSettingsSection.Privacy,
+                    _ => throw new FormatException("Invalid Settings group.")
+                };
+                settings = new(section);
+            }
             var reported = value.GetProperty("viewport");
             if (!Keys(reported, "width", "height") || !Number(reported, "width", out var reportedWidth)
                 || !Number(reported, "height", out var reportedHeight) || reportedWidth <= 0 || reportedHeight <= 0) return null;
@@ -51,7 +68,8 @@ public static class WindowPresentation
             // A resize can reach native layout before Chromium's viewport. Keep
             // that well-formed response inert until the ordinary resize callback
             // sends the current one; do not revoke the document's adapter.
-            return new(type, currentViewport ? result : [], currentViewport ? color : null, null, currentViewport);
+            return new(type, currentViewport ? result : [], currentViewport ? color : null, null, currentViewport,
+                currentViewport ? settings : null);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException) { return null; }
     }

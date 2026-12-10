@@ -7,15 +7,32 @@ These Windows choices refine that direction; implementation is not delivery evid
 
 Open the host-served web client in WebView2. Each registered computer/account has
 its own persistent sign-in session. Existing browser profiles and chat-pairing
-tokens are never copied into it. Open another computer or exact chat without
-replacing an unfinished window. Repeated ordinary opens bring its existing window
-forward without reloading. External websites open in the person's default browser.
+tokens are never copied into it. Opening an exact chat brings forward the most
+recently active workspace already displaying that computer/account and selects
+the chat without reloading. Otherwise it opens a window for that computer.
+The shared client keeps drafts and handles unfinished Settings changes through
+its normal navigation. Settings opens in the current workspace without reloading
+its document; Reset retains its separate destination and New window remains an
+explicit choice. Repeated ordinary opens preserve the existing page. External
+websites open in the person's default browser.
 
 The shared workspace fills the window, including its themed header. Windows keeps
 its real caption controls, resizing, Snap and system menu. One compact computer
 menu shares that header with the existing navigation; there is no second native
 toolbar. Window commands remain available from native menus and keyboard shortcuts
 when a computer is unavailable or its page does not support the integrated header.
+
+One Settings surface groups General, AI & tools, Computers & connections,
+Appearance & notifications, Updates & repair, and Privacy & data. Desktop choices
+remain usable without a running host. Online, the shared client owns group
+navigation and host editors for the current named computer. Matching native
+preferences appear alongside them under “This PC”; they are never host values.
+Offline or before choosing a computer, the same window offers the six native
+groups and Start, Reconnect or Repair through their existing owners. Opening
+Settings never starts a service. Other windows and drafts are preserved. Tray service
+status and Start, Stop and Restart refer only to the explicitly bound local
+installation. Repair leads to the ordinary Windows Setup path; a remote computer
+never inherits this PC's lifecycle authority.
 
 Windows 11 is the supported desktop target. New users start with Tempo hidden.
 Existing preferences remain unchanged. New local installations enable their

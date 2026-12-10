@@ -73,7 +73,8 @@ internal static class LocalBrowserEntryChecks
             var destination = new Uri(origin + "/?chat=one%26two#message-three");
             Assert(LocalBrowserEntry.Arguments(installation, destination).SequenceEqual(new[] {
                 "--data-dir", installation.Home, "open", "--native-json", "--next", "/?chat=one%26two#message-three" }));
-            Reject(() => LocalBrowserEntry.Arguments(installation with { PendingAction = "start" }, destination));
+            Assert(LocalBrowserEntry.Arguments(installation with { PendingAction = "restart" }, destination)
+                .SequenceEqual(LocalBrowserEntry.Arguments(installation, destination)));
             Reject(() => LocalBrowserEntry.Arguments(installation, new Uri("https://other.example/")));
             Reject(() => LocalBrowserEntry.Arguments(installation, new Uri(url)));
         });

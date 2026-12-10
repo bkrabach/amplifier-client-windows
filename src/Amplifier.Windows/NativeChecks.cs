@@ -1,4 +1,5 @@
 using Amplifier.Core;
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -11,7 +12,8 @@ using System.Windows.Media.Imaging;
 
 namespace Amplifier.Windows;
 
-/// Off-screen WPF rendering and current-user protection. Never opens a service or another app.
+/// WPF rendering, current-user protection and one disposable installed-entry fixture.
+/// Never executes its synthetic command, opens a service or changes another app.
 internal static class NativeChecks
 {
     public static void Run(string directory)
@@ -44,6 +46,46 @@ internal static class NativeChecks
         var restored = Native.Protect(protectedBytes, true);
         if (!secret.SequenceEqual(restored) || secret.SequenceEqual(protectedBytes)) throw new InvalidDataException("Windows credential protection failed.");
         CryptographicOperations.ZeroMemory(secret);CryptographicOperations.ZeroMemory(restored);
-        File.WriteAllText(Path.Combine(directory, "result.json"), JsonSerializer.Serialize(new { passed = true, runtime = Environment.Version.ToString(), reducedMotion = !SystemParameters.ClientAreaAnimation, credentialRoundTrip = true, avatars = checks }, new JsonSerializerOptions { WriteIndented = true }));
+        InstalledEntry(directory);
+        File.WriteAllText(Path.Combine(directory, "result.json"), JsonSerializer.Serialize(new { passed = true, runtime = Environment.Version.ToString(), reducedMotion = !SystemParameters.ClientAreaAnimation, credentialRoundTrip = true, installedEntryBinding = true, avatars = checks }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+    private static void InstalledEntry(string directory)
+    {
+        var root = Path.Combine(directory, "installed-entry-" + Guid.NewGuid().ToString("N"));
+        var key = "AmplifierUnified-" + Guid.NewGuid().ToString("N")[..16];
+        var path = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + key;
+        using (var previous = Registry.CurrentUser.OpenSubKey(path))
+            if (previous != null) throw new InvalidDataException("The synthetic installed entry already exists.");
+        var launcher = Path.Combine(root, "bin", "amplifier-unified.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(launcher)!);
+        File.WriteAllText(launcher, "synthetic command; never executed");
+        var created = false;
+        try
+        {
+            using var entry = Registry.CurrentUser.CreateSubKey(path); created = true;
+            entry.SetValue("InstallLocation", root, RegistryValueKind.String);
+            foreach (var name in new[] { "Amplifier", "Amplifier Unified (unsigned preview)" })
+            {
+                entry.SetValue("DisplayName", name, RegistryValueKind.String);
+                var selected = InstalledLocalService.Read(key);
+                if (selected.Root != root || selected.Launcher != launcher)
+                    throw new InvalidDataException("The native client did not retain the exact installed command.");
+            }
+            entry.SetValue("DisplayName", "Another application", RegistryValueKind.String);
+            var refused = false;
+            try { InstalledLocalService.Read(key); } catch (InvalidDataException) { refused = true; }
+            if (!refused) throw new InvalidDataException("An unrelated installed app was accepted.");
+            entry.SetValue("DisplayName", "Amplifier", RegistryValueKind.String);
+            File.Move(launcher, Path.Combine(root, "bin", "amplifier.exe"));
+            refused = false;
+            try { InstalledLocalService.Read(key); } catch (InvalidDataException) { refused = true; }
+            if (!refused) throw new InvalidDataException("A different command was used as an installed-command fallback.");
+        }
+        finally
+        {
+            if (created) Registry.CurrentUser.DeleteSubKey(path);
+            File.Delete(launcher); File.Delete(Path.Combine(root, "bin", "amplifier.exe"));
+            Directory.Delete(Path.Combine(root, "bin")); Directory.Delete(root);
+        }
     }
 }

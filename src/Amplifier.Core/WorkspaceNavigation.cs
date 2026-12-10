@@ -26,7 +26,7 @@ public sealed record WorkspaceActivation(string? ComputerId = null, string? Chat
                     if (++i == args.Length || !Guid.TryParseExact(args[i], "N", out _)) throw new ArgumentException("Choose a saved computer.");
                     computer = args[i]; break;
                 case "--chat":
-                    if (++i == args.Length || string.IsNullOrWhiteSpace(args[i]) || args[i].Length > 512)
+                    if (++i == args.Length || !WorkspacePolicy.ValidChatId(args[i]))
                         throw new ArgumentException("Invalid chat destination.");
                     chat = args[i]; break;
                 default: throw new ArgumentException("Unknown Amplifier shortcut option.");
@@ -52,8 +52,39 @@ public sealed record WorkspaceActivation(string? ComputerId = null, string? Chat
 
 public enum WorkspaceNavigation { Inside, Browser, Refuse }
 
+public enum WorkspaceSettingsSection { General, AI, Computers, Appearance, Updates, Privacy }
+
 public static class WorkspacePolicy
 {
+    public static bool ValidChatId(string? value) => !string.IsNullOrEmpty(value) && value.Length <= 200
+        && !value.Any(char.IsControl);
+
+    public static Uri ChatDestination(Registration registration, string id) => ValidChatId(id)
+        ? new Endpoint(registration.Address).Chat(id) : throw new ArgumentException("Invalid chat destination.");
+
+    public static string SettingsTitle(WorkspaceSettingsSection section) => section switch {
+        WorkspaceSettingsSection.General => "General", WorkspaceSettingsSection.AI => "AI & tools",
+        WorkspaceSettingsSection.Computers => "Computers & connections",
+        WorkspaceSettingsSection.Appearance => "Appearance & notifications",
+        WorkspaceSettingsSection.Updates => "Updates & repair", WorkspaceSettingsSection.Privacy => "Privacy & data",
+        _ => throw new ArgumentOutOfRangeException(nameof(section))
+    };
+
+    public static Uri SettingsDestination(Registration captured, Registration? current, WorkspaceSettingsSection? section = null)
+    {
+        if (current == null || captured.Id != current.Id || captured.Address != current.Address
+            || captured.HostIdentity != current.HostIdentity)
+            throw new InvalidOperationException("This computer changed. Choose it again in Settings.");
+        var page = section switch {
+            null => null,
+            WorkspaceSettingsSection.General => "chat-input", WorkspaceSettingsSection.AI => "ai-connections",
+            WorkspaceSettingsSection.Computers => "computers", WorkspaceSettingsSection.Appearance => "appearance",
+            WorkspaceSettingsSection.Updates => "updates", WorkspaceSettingsSection.Privacy => "privacy",
+            _ => throw new ArgumentOutOfRangeException(nameof(section))
+        };
+        return new Uri(new Endpoint(captured.Address).Origin, page == null ? "/?settings" : "/?settings=" + page);
+    }
+
     // This directory name carries no URL, account label, credential or filesystem input.
     // Two registrations of the same origin deliberately have separate browser sessions.
     public static string SessionKey(Registration registration)

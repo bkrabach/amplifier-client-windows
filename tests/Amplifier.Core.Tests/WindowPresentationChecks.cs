@@ -48,6 +48,28 @@ internal static class WindowPresentationChecks
                 Assert(Read(input) == null);
             Assert(WindowPresentation.Read(Layout(), 7, double.NaN, 800, title) == null);
         });
+        Check("version two reports only the mounted Settings group and keeps version one exact", () => {
+            string V2(object? settings) => JsonSerializer.Serialize(new { version = 2, type = "layout", revision = 7,
+                viewport = new { width = 1200, height = 800 }, dragRegions = new[] { Rect() }, background = "#123456", settings });
+            WindowPresentationMessage? Read2(string json) => WindowPresentation.Read(json, 7, 1200, 800, title, version: 2);
+            Assert(Read2(V2(null)) is { Settings: null, CurrentViewport: true });
+            Assert(Read2(V2(new { group = (string?)null })) is { Settings.Group: null });
+            var groups = new[] { "general", "ai", "computers", "appearance", "updates", "privacy" };
+            for (var i = 0; i < groups.Length; i++)
+                Assert(Read2(V2(new { group = groups[i] }))?.Settings?.Group == (WorkspaceSettingsSection)i);
+            foreach (var invalid in new object[] { "general", new { group = "unknown" }, new { group = 1 }, new { },
+                new { group = "ai", value = "secret" }, new { group = "updates", action = "start" } })
+                Assert(Read2(V2(invalid)) == null);
+            Assert(Read2(V2(new { group = "ai" }).Replace("\"group\":\"ai\"", "\"group\":\"ai\",\"group\":\"ai\"")) == null);
+            Assert(Read(V2(null)) == null && Read2(Layout()) == null);
+            Assert(Read2(V2(null).Replace("\"version\":2", "\"version\":3")) == null);
+            Assert(Read2(V2(null).Replace(",\"settings\":null", "")) == null);
+            Assert(Read2(V2(new { group = "privacy" }).Replace("\"revision\":7", "\"revision\":6")) == null);
+            Assert(Read2(V2(new { group = "privacy" }).Replace("\"width\":1200", "\"width\":800")) is { CurrentViewport: false, Settings: null });
+            var menu = JsonSerializer.Serialize(new { version = 2, type = "computers", revision = 7, anchor = Rect() });
+            Assert(Read2(menu) is { Type: "computers", Settings: null });
+            Assert(Read2(menu[..^1] + ",\"settings\":null}") == null);
+        });
         return count;
     }
 }

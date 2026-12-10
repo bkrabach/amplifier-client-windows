@@ -31,7 +31,15 @@ Source implementation, physical acceptance and published delivery are distinct.
 - **WP6: Native workspace.** One registry feeds windows, Settings and Tempo.
   Persistent web sessions are isolated by registration and host binding. Exact
   destinations stay captured; ordinary reopening preserves the existing view and
-  draft. Switching computers in a window restores each retained view without
+  draft. Chat activation brings forward the most recently active workspace already
+  displaying that registration/account and selects the requested chat without
+  reloading. With no match, it opens a window for that computer. A hidden retained
+  computer does not retarget another computer's visible window. Settings reuses
+  that window and document; Reset keeps its separate destination. The shared client's normal navigation preserves drafts,
+  confirms unfinished Settings changes and reports unavailable targets. Switching
+  computers, leaving a document or closing a view invalidates its pending chat
+  activation; returning does not replay it.
+  Switching computers in a window restores each retained view without
   reloading. Explicit new windows are supported. External websites use the default
   browser. A single themed header retains real Windows caption controls, Snap,
   movement, resizing and accessible keyboard navigation. Its compact computer
@@ -39,12 +47,25 @@ Source implementation, physical acceptance and published delivery are distinct.
   current-window geometry and open that native menu; it grants no credentials,
   service control or general native script bridge. Unavailable and older pages
   retain native window controls and menus without a duplicate navigation toolbar.
+  Settings has the shared six groups in the current window. Online group
+  navigation belongs to the shared client; native “This PC” controls follow only
+  its actually mounted Settings group. The presentation bridge carries no setting
+  values or actions. Offline and no-host Settings keep those same native controls
+  and normal Start, Reconnect and Repair available, without starting a service on
+  entry or presenting host editing as available. A Settings link captures that
+  window's registration and identity rather than following a later preference.
 - **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
   Quit ends the app and only its managed local service, with an active-work choice.
   Remote-only use starts no local host. New local installs start their service at
   sign-in; existing choices are kept. New users have Tempo hidden. Signed delivery
   and updates preserve settings and saved intent. Unsupported lifecycle integration
   and unsigned development builds are labeled honestly.
+  The tray shows the installed owner's local service status. Start, Stop and
+  Restart use that same owner; an uncertain issued action is retained and never
+  automatically replayed. Current verified state permits new explicit actions;
+  historical uncertainty does not disable a healthy computer. Native version display is the running desktop version,
+  not a claim that a desktop update check passed. Repair names this PC and uses
+  ordinary Windows Setup while preserving the host's separate update settings.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.

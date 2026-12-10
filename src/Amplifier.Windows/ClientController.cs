@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -42,7 +43,18 @@ internal sealed class ClientController : IDisposable
     private bool quitting;
     private Task<bool>? localStartup;
     public string? LocalServiceMessage { get; private set; }
-    private SettingsWindow? settings;
+    internal LocalServiceObservation? LocalObservation { get; private set; }
+    internal string DesktopVersion => typeof(ClientController).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? typeof(ClientController).Assembly.GetName().Version?.ToString() ?? "Version unavailable";
+    internal string LocalStatus => Preferences.LocalInstallation == null ? "No Amplifier installation is connected on this PC."
+        : localBusy ? "Checking Amplifier on this PC…" : LocalServiceMessage
+        ?? (LocalObservation is { } observed ? "Amplifier on this PC is " + (observed.Ready ? "running" : observed.State) + "." : "Check the service on this PC.");
+    internal bool CanChangeLocal(string action) => !Preview && !localBusy && Preferences.LocalInstallation != null
+        && LocalObservation?.Allows(action) == true;
+    internal string LocalTrayStatus => Preferences.LocalInstallation == null ? "This PC · Not connected"
+        : localBusy ? "This PC · Checking service…"
+        : LocalObservation?.Ready == true ? "This PC · Running"
+        : LocalObservation?.State == "stopped" ? "This PC · Stopped" : "This PC · Needs attention";
     private bool disposed;
     private readonly SharedDismissals dismissals;
     public event Action? Changed;
@@ -67,12 +79,15 @@ internal sealed class ClientController : IDisposable
         if (Preferences.LocalInstallation is { } local &&
             (Preferences.Services.SingleOrDefault(x => x.Id == local.RegistrationId) is not { } computer
                 || new Endpoint(computer.Address) != new Endpoint(local.Origin)
-                || local.PendingAction is not (null or "start" or "stop")))
+                || local.PendingAction is not (null or "start" or "stop" or "restart")
+                || local.LastUnconfirmedAction is not (null or "start" or "stop" or "restart")))
             throw new InvalidDataException("The saved local installation does not match its computer registration.");
         credentials = new CredentialStore(Path.Combine(directory, "credentials"));
         Outbox = new Outbox(Path.Combine(directory, "outbox.json"));
         _ = Outbox.Entries; // Validate recovery data before admitting any new input.
         tray = new Forms.NotifyIcon { Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "amplifier.ico")), Text = "Amplifier" };
+        tray.ContextMenuStrip = new Forms.ContextMenuStrip();
+        tray.ContextMenuStrip.Opening += async (_, _) => await CheckLocalStatus();
         tray.DoubleClick += (_, _) => OpenDefault();
         tempo = new TempoWindow(this);
         workspaces = new WorkspaceWindows(this, directory);
@@ -87,7 +102,7 @@ internal sealed class ClientController : IDisposable
             var runtime = new ServiceRuntime(service, new HostTransport(new Endpoint(service.Address)));
             runtime.Status = "Synthetic activity · no network";
             runtime.Observation = new Observation("synthetic", "preview", [new Session("sample", "Preview animation", "working", false, false, new(true, false, false))],
-                [new Notice("ready", "sample1", "completion", new("session", "sample"), false, false, "Windows companion preview", "Synthetic activity — no services connected", false, false)], new(1, 0, 0, 1, 0));
+                [new Notice("ready", "sample1", "completion", new("session", "sample"), false, false, "Amplifier preview", "Synthetic activity — no computers connected", false, false)], new(1, 0, 0, 1, 0));
             services.Add(service.Id, runtime);
         }
         else foreach (var service in Preferences.Services) Connect(service);
@@ -98,9 +113,14 @@ internal sealed class ClientController : IDisposable
     public void PreferencesChanged() { Save();Refresh(); }
     public void OpenSettings()
     {
-        if (settings == null) { settings = new SettingsWindow(this);settings.Closed += (_, _) => settings = null; }
-        settings.Show();settings.Activate();
+        workspaces.OpenSettings();
+        _ = CheckLocalStatus();
     }
+    internal bool CanOpenHostSettings(Registration captured) => !Preview
+        && Preferences.Services.Any(x => x.Id == captured.Id && x.Address == captured.Address && x.HostIdentity == captured.HostIdentity)
+        && (Preferences.LocalInstallation?.RegistrationId != captured.Id
+            || !localBusy && LocalObservation?.Ready == true);
+    internal void OpenRepairGuide() => Open(new Uri("https://github.com/microsoft/amplifier-unified/blob/main/docs/INSTALL.md#windows"));
     public void Open(Uri url)
     {
         if (!url.IsAbsoluteUri || url.UserInfo.Length != 0 || url.Scheme is not ("https" or "http")
@@ -118,7 +138,8 @@ internal sealed class ClientController : IDisposable
                 && workspaces.Resume()) return;
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
             await PrepareComputer(selected);
-            workspaces.Open(selected, activation.ChatId == null ? null : new Endpoint(selected.Address).Chat(activation.ChatId), activation.NewWindow);
+            if (activation.ChatId is { } chat) workspaces.OpenChat(selected, chat, activation.NewWindow);
+            else workspaces.Open(selected, newWindow: activation.NewWindow);
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
     }
@@ -129,12 +150,12 @@ internal sealed class ClientController : IDisposable
         if (activation.Workspace.Background) Activate(activation.Workspace);
         // Setup waits for registration, then separately offers the ordinary app launch.
     }
-    private async Task CheckLocalStatus()
+    internal async Task CheckLocalStatus()
     {
-        if (Preferences.LocalInstallation is not { } binding || localBusy) return;
-        localBusy = true;
+        if (Preview || Preferences.LocalInstallation is not { } binding || localBusy) return;
+        localBusy = true; Refresh();
         try { var observed = await ObserveLocal(binding); LocalServiceMessage = observed.Ready ? null : "Amplifier on this PC is " + observed.State + "."; }
-        catch (Exception error) { LocalServiceMessage = error.Message; }
+        catch (Exception error) { LocalObservation = null; LocalServiceMessage = error.Message; }
         finally { localBusy = false; Refresh(); }
     }
     internal async Task<Registration> RegisterInstalled(string key)
@@ -175,11 +196,12 @@ internal sealed class ClientController : IDisposable
     {
         var binding = Preferences.LocalInstallation;
         if (binding == null || binding.RegistrationId != registration.Id) return null;
-        bool Unchanged() => !disposed && Preferences.LocalInstallation == binding
+        bool Unchanged() => !disposed && !localBusy && LocalObservation?.Ready == true
+            && ReferenceEquals(Preferences.LocalInstallation, binding)
             && Preferences.Services.Any(x => x.Id == registration.Id && x.Address == registration.Address
                 && x.HostIdentity == registration.HostIdentity)
             && new Endpoint(registration.Address) == new Endpoint(binding.Origin);
-        if (!Unchanged() || binding.PendingAction != null)
+        if (!Unchanged())
             throw new InvalidOperationException("The local computer changed while it was opening.");
         var entry = await localService.BrowserEntry(binding, destination);
         if (!Unchanged()) throw new InvalidOperationException("The local computer changed while it was opening.");
@@ -253,22 +275,48 @@ internal sealed class ClientController : IDisposable
         var previous = Preferences.LocalInstallation; Preferences.LocalInstallation = value;
         try { Save(); } catch { Preferences.LocalInstallation = previous; throw; }
     }
-    private async Task<LocalServiceObservation> ObserveLocal(LocalInstallation binding)
+    private async Task<LocalServiceObservation> ObserveLocal(LocalInstallation binding, string? completedCommand = null)
     {
         var observed = await localService.Observe(new(binding.RegistryKey, binding.Root, binding.Launcher), binding);
-        var reconciled = LocalServiceIntent.Reconcile(binding, observed);
+        if (disposed || !ReferenceEquals(Preferences.LocalInstallation, binding)) throw new InvalidOperationException("The local computer changed while its service was being checked.");
+        var reconciled = LocalServiceIntent.Reconcile(binding, observed, completedCommand);
         if (reconciled != binding) LocalBinding(reconciled);
+        LocalObservation = observed;
         return observed;
     }
-    private async Task ChangeLocal(string action)
+    private async Task ChangeLocal(string action, LocalServiceObservation observed)
     {
         var binding = Preferences.LocalInstallation ?? throw new InvalidOperationException("No managed local installation.");
-        var pending = LocalServiceIntent.Begin(binding, action); LocalBinding(pending);
+        var pending = LocalServiceIntent.Begin(binding, action, observed); LocalBinding(pending); LocalObservation = null; Refresh();
         try { await localService.Change(pending, action); }
         catch (ServiceCommandNotStarted) { LocalBinding(binding); throw; }
         // A completed process alone cannot stand in for the canonical observed service outcome.
-        var observed = await ObserveLocal(pending);
-        if (!observed.Settles(action)) throw new InvalidOperationException("Amplifier has not confirmed the service operation yet. Check again before trying another action.");
+        var current = await ObserveLocal(pending, action);
+        if (!current.Settles(action, commandCompleted: true)) throw new InvalidOperationException("Amplifier has not confirmed the service operation yet. Check its current status.");
+    }
+    internal async Task<bool> RunLocalAction(string action, Func<bool> confirm)
+    {
+        if (Preview || localBusy || Preferences.LocalInstallation is not { } binding) return false;
+        if (action is not ("start" or "stop" or "restart")) throw new ArgumentException("Unsupported service action.");
+        localBusy = true; Refresh();
+        try
+        {
+            var observed = await ObserveLocal(binding);
+            if (action == "start" && observed.Ready || action == "stop" && observed.State == "stopped")
+            { LocalServiceMessage = observed.Ready ? null : "Amplifier on this PC is stopped."; return true; }
+            if (!observed.Allows(action))
+                throw new InvalidOperationException("Check this PC's service before trying this action.");
+            if (action != "start" && !confirm()) return false;
+            await ChangeLocal(action, observed); LocalServiceMessage = null; return true;
+        }
+        catch (Exception error) { LocalObservation = null; LocalServiceMessage = error.Message; return false; }
+        finally { localBusy = false; Refresh(); }
+    }
+    internal async void RequestLocalAction(string action)
+    {
+        await RunLocalAction(action, () => MessageBox.Show(
+            (action == "restart" ? "Restart" : "Stop") + " Amplifier on this PC? Active work will be interrupted; your chats stay saved. Other computers keep running.",
+            "Amplifier", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
     }
     internal async Task<bool> EnsureLocalRunning()
     {
@@ -278,12 +326,13 @@ internal sealed class ClientController : IDisposable
         try
         {
             var observed = await ObserveLocal(binding);
-            if (Preferences.LocalInstallation!.PendingAction != null) throw new InvalidOperationException("A previous service operation is unconfirmed. Check again after it finishes.");
             if (observed.Ready) { LocalServiceMessage = null; return true; }
             if (observed.State != "stopped") throw new InvalidOperationException("Amplifier on this PC is not ready yet. Its installation may need attention.");
-            await ChangeLocal("start"); LocalServiceMessage = null; return true;
+            if (binding.PendingAction != null)
+            { LocalServiceMessage = "Amplifier on this PC is stopped. Choose Start in Settings or the tray to start it."; return false; }
+            await ChangeLocal("start", observed); LocalServiceMessage = null; return true;
         }
-        catch (Exception error) { LocalServiceMessage = error.Message; return false; }
+        catch (Exception error) { LocalObservation = null; LocalServiceMessage = error.Message; return false; }
         finally { localBusy = false; Refresh(); }
     }
     internal async Task<bool> PrepareQuit(Func<bool> confirm)
@@ -294,11 +343,11 @@ internal sealed class ClientController : IDisposable
         try
         {
             var observed = await ObserveLocal(binding);
-            if (Preferences.LocalInstallation!.PendingAction != null) throw new InvalidOperationException("A previous service operation is unconfirmed. Check again after it finishes; it will not be repeated.");
             if (observed.State != "stopped")
             {
+                if (!observed.Ready) throw new InvalidOperationException("Check this PC's service before stopping it.");
                 if (!confirm()) return false;
-                await ChangeLocal("stop");
+                await ChangeLocal("stop", observed);
             }
             return true;
         }
@@ -379,7 +428,7 @@ internal sealed class ClientController : IDisposable
     public void Forget(Registration registration)
     {
         if (Preview) return;
-        if (registration.Id == Preferences.LocalInstallation?.RegistrationId && (localBusy || Preferences.LocalInstallation.PendingAction != null))
+        if (registration.Id == Preferences.LocalInstallation?.RegistrationId && localBusy)
             throw new InvalidOperationException("Wait for the local service operation to finish before forgetting this computer.");
         if (services.GetValueOrDefault(registration.Id)?.Sending == true) throw new InvalidOperationException("Wait for current message delivery before forgetting this service.");
         var localNote = registration.Id == Preferences.LocalInstallation?.RegistrationId ? " Its service will keep running independently." : "";
@@ -457,7 +506,18 @@ internal sealed class ClientController : IDisposable
         if (disposed) return;
         AllRows = Services.Where(x => x.Observation != null).SelectMany(x => Presentation.Rows(x.Registration, x.Observation!, Preferences.IncludeWorking).Select(row => x.Details.Enrich(row, x.Observation!))).ToArray();
         Rows = Presentation.Sort(Presentation.ChatRows(AllRows.Where(x => Preview ? !Presentation.Dismissed(x, Preferences.Dismissed) : x.Dismissal == null || !dismissals.Hidden(services[x.RegistrationId].Registration, x.Dismissal))), Preferences.Services.Select(x => x.Id).ToArray(), Preferences.GroupByService);
-        var menu = new Forms.ContextMenuStrip();
+        var menu = tray.ContextMenuStrip!;
+        foreach (Forms.ToolStripItem item in menu.Items.Cast<Forms.ToolStripItem>().ToArray()) item.Dispose();
+        menu.Items.Clear();
+        menu.Items.Add(LocalTrayStatus).Enabled = false;
+        if (Preferences.LocalInstallation != null)
+        {
+            foreach (var action in new[] { "start", "stop", "restart" })
+                menu.Items.Add(char.ToUpperInvariant(action[0]) + action[1..] + " Amplifier on this PC", null,
+                    (_, _) => RequestLocalAction(action)).Enabled = CanChangeLocal(action);
+            menu.Items.Add("Check service status", null, async (_, _) => await CheckLocalStatus()).Enabled = !localBusy;
+            menu.Items.Add(new Forms.ToolStripSeparator());
+        }
         menu.Items.Add(Connected ? BubbleCountLabel + " · " + Working + " working"
             : Preferences.Services.Count + (Preferences.Services.Count == 1 ? " computer" : " computers")).Enabled = false;
         menu.Items.Add("Open Amplifier", null, (_, _) => OpenDefault());
@@ -469,13 +529,12 @@ internal sealed class ClientController : IDisposable
         menu.Items.Add(Preferences.HideTempo ? "Show Tempo" : "Hide Tempo", null, (_, _) => ToggleTempo());
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
         menu.Items.Add("Quit Amplifier", null, (_, _) => Quit());
-        var previous = tray.ContextMenuStrip;tray.ContextMenuStrip = menu;previous?.Dispose();
         tray.Text = Preview ? "Amplifier preview · synthetic activity" : Connected ? "Amplifier · " + BubbleCountLabel + " · " + Working + " working" : "Amplifier";
         tempo.Refresh();Changed?.Invoke();
     }
     public void Dispose()
     {
         disposed = true;foreach (var runtime in services.Values) runtime.Dispose();services.Clear();
-        tray.Visible = false;tray.Dispose();tempo.Dispose();settings?.Close();workspaces.Dispose();
+        tray.Visible = false;tray.ContextMenuStrip?.Dispose();tray.Dispose();tempo.Dispose();workspaces.Dispose();
     }
 }
