@@ -148,7 +148,7 @@ their normal sign-in and cannot acquire local authority from a loopback address.
 
 In this separate preview, Use this PC asks once before saving the local binding
 in the existing Preferences registry. Only that binding permits normal `service
-start --json` and `service stop --json` calls, with argument arrays and no shell.
+start --json`, `service stop --json` and `service restart --json` calls, with argument arrays and no shell.
 Opening an existing workspace does not rescan the installation or reload the page.
 Quit confirms before stopping a running service because the current observation
 does not report active work. Close never stops it; remote registrations never
@@ -157,23 +157,50 @@ rewritten. Setup uses `--register-installation` with its exact existing Apps-lis
 The key only selects a record: the app rechecks the installed owner before saving it. An already
 running app accepts this through its existing per-user/session pipe and confirms
 only after saving. Repeated setup preserves the selected computer, name,
-credentials and pending start/stop intent. Registration opens no workspace or
+credentials and pending start/stop/restart intent. Registration opens no workspace or
 service; a separate ordinary launch may do so. `--background` observes status and
 shows the tray without starting a deliberately stopped service. The installed
 owner can use `--background-installation` with its exact key to combine that
 registration and passive startup in one process. Sign-in policy
 remains with the installed service owner; no second task or startup list is used.
 
-A pending start/stop is saved before invocation and retained when completion is
+A pending start/stop/restart is saved before invocation and retained when completion is
 uncertain. Reopening checks the exact owner's state rather than replaying it.
-Only authenticated ready health settles Start; the canonical stopped state settles
-Stop. A refusal before process creation clears only that unissued intent. A timeout
-never kills the service or launcher tree. This is client correlation, not a second
+Confirmed command completion plus authenticated ready health settles Start/Restart;
+confirmed completion plus the canonical stopped state settles Stop. A refusal before
+process creation clears only that unissued intent. An issued command is awaited until
+its process exits, with no caller timeout releasing the active operation. Bounded
+read-only requests never kill the service or launcher tree. This is client correlation, not a second
 service controller, updater or task registration owner. Actual installed-service
 and signed consumer qualification remain separate from simulated lifecycle tests.
 If service state cannot be confirmed, Quit offers an explicit app-only exit with
 the remaining service outcome stated. It retains the pending intent and checks it
 on the next launch; closing the client never manufactures a successful service stop.
+
+Current authenticated health or canonical stopped state governs new explicit
+actions, host editors and tray status. A saved unknown outcome does not prove that
+a command is still active and cannot fence a healthy service. A new explicit action
+retains the previous unknown as one bounded `LastUnconfirmedAction` fact in the same
+preferences; it does not call that earlier action successful. If the current service
+is stopped after an uncertain operation, ordinary opening offers Start rather than
+starting automatically. No second command, task or recovery journal is created.
+Tray opening and native Settings request bounded read-only status rather than
+starting a polling worker.
+
+Settings uses the six shared groups and ordinary `?settings=` host destinations.
+The originating workspace supplies a captured computer; changing the preferred
+computer cannot retarget that link. A separate Settings view preserves chat drafts.
+Local appearance and connection controls remain usable while the service is
+stopped or unavailable. Updates & repair shows local service controls and the
+running native assembly version. Host update/channel editors remain with the
+named computer. The Windows CLI does not implement Repair: the native control
+opens the maintained Windows Setup guide, explicitly for this PC. There is no
+native app update check, and no current/up-to-date claim is inferred.
+
+Current Apps-list records display Amplifier; exact older preview records remain
+accepted without rewriting them. Both retain the packaged installation's
+`bin/amplifier-unified.exe` command and its private receipt checks. A generation's
+`Scripts/amplifier.exe`, another executable or a PATH lookup is not a fallback.
 
 ### Shared display receipts
 

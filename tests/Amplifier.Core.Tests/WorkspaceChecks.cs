@@ -65,6 +65,22 @@ internal static class WorkspaceChecks
             foreach (var address in new[] { "file:///C:/private", "javascript:alert(1)", "ms-settings:test", "https://user@one.example/" })
                 Assert(WorkspacePolicy.Classify(origin, new Uri(address)) == WorkspaceNavigation.Refuse);
         });
+        Check("six settings groups use captured ordinary host editors without changing connection authority", () =>
+        {
+            var sections = Enum.GetValues<WorkspaceSettingsSection>();
+            Assert(sections.Select(WorkspacePolicy.SettingsTitle).SequenceEqual(new[] {
+                "General", "AI & tools", "Computers & connections", "Appearance & notifications", "Updates & repair", "Privacy & data" }));
+            var pages = new[] { "chat-input", "ai-connections", "computers", "appearance", "updates", "privacy" };
+            for (var i = 0; i < sections.Length; i++)
+            {
+                var destination = WorkspacePolicy.SettingsDestination(first, first with { Name = "Renamed", Paused = true }, sections[i]);
+                Assert(destination == new Uri("https://one.example/?settings=" + pages[i]));
+                Assert(WorkspacePolicy.Classify(new Endpoint(first.Address), destination) == WorkspaceNavigation.Inside);
+            }
+            foreach (var replacement in new Registration?[] { null, other, first with { Address = other.Address }, first with { HostIdentity = "replacement" } })
+                Reject(() => WorkspacePolicy.SettingsDestination(first, replacement, WorkspaceSettingsSection.Updates));
+            Reject(() => WorkspacePolicy.SettingsDestination(first, first, (WorkspaceSettingsSection)99));
+        });
         Check("Tempo starts hidden only when no preferences exist", () =>
         {
             Assert(Preferences.ForNewUser().HideTempo);
@@ -96,20 +112,51 @@ internal static class WorkspaceChecks
                 Assert(refused);
             }
         });
-        Check("uncertain local operations survive reload and cannot replay on the wrong observation", () =>
+        var running = new LocalServiceObservation(installation.Home, installation.Origin, "running", true);
+        var stopped = new LocalServiceObservation(installation.Home, installation.Origin, "stopped", false);
+        Check("current service state does not manufacture the outcome of an uncertain command", () =>
         {
-            var pending = LocalServiceIntent.Begin(installation, "stop");
+            var pending = LocalServiceIntent.Begin(installation, "stop", running);
             var saved = JsonSerializer.Deserialize<LocalInstallation>(JsonSerializer.Serialize(pending, Json.Options), Json.Options)!;
             Assert(saved == pending);
-            Reject(() => LocalServiceIntent.Begin(saved, "stop")); Reject(() => LocalServiceIntent.Begin(saved, "start"));
             Reject(() => LocalServiceIntent.Reconcile(saved, new(@"C:\Other", installation.Origin, "stopped", false)));
             Reject(() => LocalServiceIntent.Reconcile(saved, new(installation.Home, "https://other.example", "stopped", false)));
-            Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "running", true)) == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, running) == saved);
             Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "unknown", false)) == saved);
-            Assert(LocalServiceIntent.Reconcile(saved, new(installation.Home, installation.Origin, "stopped", false)).PendingAction == null);
-            var starting = LocalServiceIntent.Begin(installation, "start");
-            Assert(LocalServiceIntent.Reconcile(starting, new(installation.Home, installation.Origin, "running", false)) == starting);
-            Assert(LocalServiceIntent.Reconcile(starting, new(installation.Home, installation.Origin, "running", true)).PendingAction == null);
+            Assert(LocalServiceIntent.Reconcile(saved, stopped) == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, stopped, "stop").PendingAction == null);
+            var starting = LocalServiceIntent.Begin(installation, "start", stopped);
+            Assert(LocalServiceIntent.Reconcile(starting, new(installation.Home, installation.Origin, "running", false), "start") == starting);
+            Assert(LocalServiceIntent.Reconcile(starting, running) == starting);
+            Assert(LocalServiceIntent.Reconcile(starting, running, "start").PendingAction == null);
+        });
+        Check("new explicit service intent uses current proof and retains an earlier unknown outcome", () =>
+        {
+            var pending = LocalServiceIntent.Begin(installation, "restart", running);
+            var saved = JsonSerializer.Deserialize<LocalInstallation>(JsonSerializer.Serialize(pending, Json.Options), Json.Options)!;
+            Assert(saved == pending && LocalServiceIntent.Reconcile(saved, running) == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, running, "start") == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, stopped, "restart") == saved);
+            Assert(LocalServiceIntent.Reconcile(saved, running, "restart").PendingAction == null);
+            var stopping = LocalServiceIntent.Begin(saved, "stop", running);
+            Assert(stopping.PendingAction == "stop" && stopping.LastUnconfirmedAction == "restart");
+            var completed = LocalServiceIntent.Reconcile(stopping, stopped, "stop");
+            Assert(completed.PendingAction == null && completed.LastUnconfirmedAction == "restart");
+            var next = LocalServiceIntent.Begin(completed, "start", stopped);
+            Assert(next.LastUnconfirmedAction == "restart");
+            Assert(JsonSerializer.Deserialize<LocalInstallation>(JsonSerializer.Serialize(next, Json.Options), Json.Options) == next);
+            Assert(LocalServiceIntent.Begin(next, "restart", running).LastUnconfirmedAction == "start");
+            foreach (var action in new[] { "start", "stop", "restart" })
+            {
+                Reject(() => LocalServiceIntent.Begin(saved, action, new(@"C:\Other", installation.Origin, "running", true)));
+                Reject(() => LocalServiceIntent.Begin(saved, action, new(installation.Home, "https://other.example", "running", true)));
+                foreach (var state in new[] { "unknown", "starting", "stopping", "failed", "running" })
+                    Reject(() => LocalServiceIntent.Begin(saved, action, new(installation.Home, installation.Origin, state, false)));
+            }
+            Reject(() => LocalServiceIntent.Begin(saved, "start", running));
+            Reject(() => LocalServiceIntent.Begin(saved, "stop", stopped));
+            Reject(() => LocalServiceIntent.Begin(saved, "restart", stopped));
+            Reject(() => LocalServiceIntent.Begin(installation, "repair", running));
         });
         return count;
     }

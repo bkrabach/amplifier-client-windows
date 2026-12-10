@@ -4,7 +4,8 @@ namespace Amplifier.Core;
 
 /// Explicit installation-owned binding, not authority inferred from a computer's URL.
 public sealed record LocalInstallation(string RegistrationId, string RegistryKey, string Root,
-    string Launcher, string Home, string Origin, string? PendingAction = null);
+    string Launcher, string Home, string Origin, string? PendingAction = null,
+    string? LastUnconfirmedAction = null);
 
 public sealed record LocalServiceObservation(string Home, string Origin, string State, bool Ready)
 {
@@ -38,23 +39,34 @@ public sealed record LocalServiceObservation(string Home, string Origin, string 
         { throw new InvalidDataException("The installed Amplifier observation is invalid.", error); }
     }
 
-    public bool Settles(string action) => action switch { "start" => Ready, "stop" => State == "stopped", _ => false };
+    public bool Allows(string action) => action switch {
+        "start" => State == "stopped", "stop" or "restart" => Ready, _ => false
+    };
+
+    public bool Settles(string action, bool commandCompleted = false) => commandCompleted && (action switch {
+        "start" or "restart" => Ready, "stop" => State == "stopped", _ => false
+    });
 }
 
 /// The native caller records uncertain effects in its existing preferences. It never owns the service.
 public static class LocalServiceIntent
 {
-    public static LocalInstallation Reconcile(LocalInstallation installation, LocalServiceObservation observed)
+    public static LocalInstallation Reconcile(LocalInstallation installation, LocalServiceObservation observed,
+        string? completedCommand = null)
     {
         if (!StringComparer.OrdinalIgnoreCase.Equals(installation.Home, observed.Home) || new Endpoint(installation.Origin) != new Endpoint(observed.Origin))
             throw new InvalidOperationException("The observation belongs to another installation.");
-        return installation.PendingAction is { } action && observed.Settles(action)
+        return installation.PendingAction is { } action && observed.Settles(action, completedCommand == action)
             ? installation with { PendingAction = null } : installation;
     }
-    public static LocalInstallation Begin(LocalInstallation installation, string action)
+    public static LocalInstallation Begin(LocalInstallation installation, string action, LocalServiceObservation observed)
     {
-        if (action is not ("start" or "stop")) throw new ArgumentException("Unsupported service action.");
-        if (installation.PendingAction != null) throw new InvalidOperationException("A previous service operation is unconfirmed. Check its status before trying again.");
-        return installation with { PendingAction = action };
+        if (action is not ("start" or "stop" or "restart")) throw new ArgumentException("Unsupported service action.");
+        _ = Reconcile(installation, observed); // Validate the exact installation before new intent.
+        if (!observed.Allows(action)) throw new InvalidOperationException("Check this PC's service before trying this action.");
+        // A new explicit action does not turn an earlier unknown outcome into success.
+        // Keep one bounded historical fact, never a second service-operation fence.
+        return installation with { PendingAction = action,
+            LastUnconfirmedAction = installation.PendingAction ?? installation.LastUnconfirmedAction };
     }
 }

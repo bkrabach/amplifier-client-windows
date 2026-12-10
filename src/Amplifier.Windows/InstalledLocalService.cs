@@ -34,17 +34,20 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         if (installed == null) return [];
         return installed.GetSubKeyNames().Where(name => ProductKey.IsMatch(name)).Select(Read).ToArray();
     }
-    private static InstalledService Read(string key)
+    internal static InstalledService Read(string key)
     {
         if (!ProductKey.IsMatch(key)) throw new InvalidDataException("This is not an Amplifier installation record.");
         using var entry = Registry.CurrentUser.OpenSubKey(RegistryRoot + "\\" + key);
         if (entry == null || entry.GetValueKind("InstallLocation") != RegistryValueKind.String
-            || entry.GetValue("DisplayName") as string != "Amplifier Unified (unsigned preview)"
+            || entry.GetValueKind("DisplayName") != RegistryValueKind.String
+            || entry.GetValue("DisplayName") as string is not ("Amplifier" or "Amplifier Unified (unsigned preview)")
             || entry.GetValue("InstallLocation") is not string root)
             throw new InvalidDataException("Amplifier's installed-app entry changed. Run its installer to repair it.");
         if (!Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal)
             || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(root), root)
             || root.Any(char.IsControl)) throw new InvalidDataException("The installed Amplifier folder is invalid.");
+        // This is the setup-receipt-bound packaged command, not the current
+        // generation's Scripts/amplifier.exe or a same-name command on PATH.
         var launcher = Path.Combine(root, "bin", "amplifier-unified.exe");
         if (!File.Exists(launcher)) throw new InvalidDataException("Run the Amplifier installer to restore its command.");
         return new(key, root, launcher);
@@ -65,12 +68,12 @@ internal sealed class InstalledLocalService : IInstalledLocalService
     }
     public async Task Change(LocalInstallation installation, string action)
     {
-        if (action is not ("start" or "stop")) throw new ArgumentException("Unsupported service action.");
+        if (action is not ("start" or "stop" or "restart")) throw new ArgumentException("Unsupported service action.");
         var selected = new InstalledService(installation.RegistryKey, installation.Root, installation.Launcher);
         // The canonical observation validates the private task, payload, data and address binding.
         try { await Observe(selected, installation); }
         catch (Exception error) { throw new ServiceCommandNotStarted(error); }
-        await Run(selected, ["service", action, "--json"], TimeSpan.FromSeconds(100), effect: true);
+        await Run(selected, ["service", action, "--json"], limit: null, effect: true);
     }
     public async Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
     {
@@ -81,9 +84,9 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         Verify(selected);
         return entry;
     }
-    private static Task<string> Run(InstalledService installation, string[] args, TimeSpan limit, bool effect)
+    private static Task<string> Run(InstalledService installation, string[] args, TimeSpan? limit, bool effect)
         => Run(installation, args, limit, effect, ReadBounded);
-    private static async Task<T> Run<T>(InstalledService installation, string[] args, TimeSpan limit, bool effect,
+    private static async Task<T> Run<T>(InstalledService installation, string[] args, TimeSpan? limit, bool effect,
         Func<StreamReader, Task<T>> read)
     {
         try { Verify(installation); }
@@ -107,13 +110,16 @@ internal sealed class InstalledLocalService : IInstalledLocalService
             }
         }
         var completion = Complete();
-        try { return await completion.WaitAsync(limit); }
+        // An issued service command owns its place until the actual child exits.
+        // A caller's elapsed-time limit must not release admission while it still runs.
+        if (effect) return await completion;
+        try { return await completion.WaitAsync(limit!.Value); }
         catch (TimeoutException)
         {
             // Never kill or replay an uncertain command. Drain its pipes; a late
             // sign-in result has no navigation callback and is discarded.
             _ = completion.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-            throw new IOException(effect ? "The service operation is still unconfirmed. Check its status before trying again." : "Amplifier's service status is not available yet.");
+            throw new IOException("Amplifier's service status is not available yet.");
         }
     }
     private static async Task<string> ReadBounded(StreamReader reader)

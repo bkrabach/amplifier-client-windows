@@ -17,6 +17,14 @@ menu shares that header with the existing navigation; there is no second native
 toolbar. Window commands remain available from native menus and keyboard shortcuts
 when a computer is unavailable or its page does not support the integrated header.
 
+One native Settings entry groups General, AI & tools, Computers & connections,
+Appearance & notifications, Updates & repair, and Privacy & data. Desktop choices
+remain usable without a running host. Host editors open for the captured named
+computer in its own workspace, preserving other windows and drafts. Tray service
+status and Start, Stop and Restart refer only to the explicitly bound local
+installation. Repair leads to the ordinary Windows Setup path; a remote computer
+never inherits this PC's lifecycle authority.
+
 Windows 11 is the supported desktop target. New users start with Tempo hidden.
 Existing preferences remain unchanged. New local installations enable their
 managed service at sign-in; remote-only use starts no local service.

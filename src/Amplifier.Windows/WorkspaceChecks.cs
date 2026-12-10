@@ -238,7 +238,99 @@ internal static class WorkspaceChecks
             owner.Dispose(); owner = new ClientController(state, localService: local);
             Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Reload replayed an uncertain local operation.");
             local.State = "running";
-            Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == null, "Canonical health did not settle the previous start.");
+            Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == "start",
+                "Current health did not allow opening, or rewrote the earlier unknown Start outcome.");
+            Require(await owner.RunLocalAction("restart", () => true) && local.Changes == 4
+                && owner.Preferences.LocalInstallation!.PendingAction == null
+                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "start", "New confirmed restart lost the previous unknown outcome.");
+            local.LoseReplyAfterEffect = true;
+            Require(!await owner.RunLocalAction("restart", () => true) && local.Changes == 5
+                && owner.Preferences.LocalInstallation!.PendingAction == "restart", "An unknown restart was not retained.");
+            await owner.CheckLocalStatus();
+            localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+            Require(owner.Preferences.LocalInstallation!.PendingAction == "restart" && owner.CanChangeLocal("restart")
+                && owner.CanOpenHostSettings(localComputer) && owner.LocalTrayStatus == "This PC · Running"
+                && !owner.LocalStatus.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase) && local.Changes == 5,
+                "Historical uncertainty fenced current verified health or was replayed by Check status.");
+            var entriesAfterFailure = local.Entries;
+            Require(await owner.LocalWorkspaceEntry(localComputer, localDestination) != null && local.Entries == entriesAfterFailure + 1,
+                "An unknown service outcome blocked fresh owner sign-in to a healthy installation.");
+            owner.Dispose(); owner = new ClientController(state, localService: local);
+            Require(await owner.EnsureLocalRunning() && local.Changes == 5 && owner.Preferences.LocalInstallation!.PendingAction == "restart",
+                "Reload replayed or reported success for an unknown restart.");
+            Require(await owner.RunLocalAction("stop", () => true) && local.Changes == 6
+                && owner.Preferences.LocalInstallation!.PendingAction == null && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "restart",
+                "A new explicit Stop could not use current health independently of the earlier restart.");
+
+            local.PendingChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delayed = owner.RunLocalAction("start", () => true);
+            await Until(() => local.Changes == 7);
+            localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+            observations = local.Observations;
+            await owner.CheckLocalStatus();
+            Require(!delayed.IsCompleted && !owner.CanChangeLocal("start") && !owner.CanOpenHostSettings(localComputer)
+                && !await owner.RunLocalAction("stop", () => true) && !await owner.EnsureLocalRunning()
+                && local.Observations == observations && local.Changes == 7, "An active command released local admission before completion.");
+            local.PendingChange.SetResult();
+            Require(await delayed && local.Changes == 7 && owner.CanChangeLocal("stop"), "Actual delayed completion did not restore admission.");
+            local.PendingChange = null;
+
+            local.LoseReplyAfterEffect = true;
+            Require(!await owner.RunLocalAction("stop", () => true) && local.State == "stopped" && local.Changes == 8,
+                "The failed-after-effect case did not preserve its unknown outcome.");
+            Require(!await owner.EnsureLocalRunning() && owner.CanChangeLocal("start") && local.Changes == 8
+                && owner.LocalServiceMessage!.Contains("Choose Start", StringComparison.Ordinal), "Automatic opening restarted after an unknown stopped outcome.");
+            owner.Dispose(); owner = new ClientController(state, localService: local);
+            Require(!await owner.EnsureLocalRunning() && owner.CanChangeLocal("start") && local.Changes == 8,
+                "Reopening replayed an unknown stopped outcome.");
+            Require(await owner.RunLocalAction("start", () => true) && local.Changes == 9
+                && owner.Preferences.LocalInstallation!.LastUnconfirmedAction == "stop", "Explicit Start did not recover current stopped state.");
+
+            local.AfterChange = () => owner.Dispose();
+            Require(!await owner.RunLocalAction("restart", () => true) && local.Changes == 10,
+                "Client exit before outcome persistence was incorrectly reported successful.");
+            local.AfterChange = null;
+            owner = new ClientController(state, localService: local);
+            Require(await owner.EnsureLocalRunning() && local.Changes == 10 && owner.Preferences.LocalInstallation!.PendingAction == "restart",
+                "Client recreation replayed or rewrote the unsaved command outcome.");
+
+            foreach (var unavailable in new[] { "unknown", "starting", "stopping", "failed" })
+            {
+                local.State = unavailable; await owner.CheckLocalStatus();
+                foreach (var action in new[] { "start", "stop", "restart" })
+                    Require(!owner.CanChangeLocal(action) && !await owner.RunLocalAction(action, () => true), "Unknown current state admitted a service action.");
+            }
+            local.State = "running"; local.Origin = "https://replacement.example";
+            await owner.CheckLocalStatus();
+            Require(!owner.CanChangeLocal("stop") && !await owner.RunLocalAction("stop", () => true) && local.Changes == 10,
+                "A changed installation origin authorized a service action.");
+            local.Origin = managed.Origin; await owner.CheckLocalStatus();
+            localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+            owner.OpenSettings(localComputer);
+            var settings = Application.Current.Windows.OfType<SettingsWindow>().Single();
+            var tabs = (System.Windows.Controls.TabControl)settings.Content;
+            Require(tabs.Items.Count == 6 && tabs.Items.Cast<System.Windows.Controls.TabItem>()
+                .Select(System.Windows.Automation.AutomationProperties.GetName)
+                .SequenceEqual(Enum.GetValues<WorkspaceSettingsSection>().Select(WorkspacePolicy.SettingsTitle)), "Native Settings lost its six groups.");
+            foreach (var section in Enum.GetValues<WorkspaceSettingsSection>())
+            {
+                settings.ShowSection(section);
+                var panel = (System.Windows.Controls.StackPanel)((System.Windows.Controls.ScrollViewer)((System.Windows.Controls.TabItem)tabs.SelectedItem).Content).Content;
+                Require(panel.Children.OfType<System.Windows.Controls.Button>().Any(button =>
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(button).StartsWith("host-settings-") && button.IsEnabled),
+                    "A healthy computer's host editor remained fenced by historical uncertainty.");
+            }
+            local.State = "unknown"; await owner.CheckLocalStatus();
+            foreach (var section in Enum.GetValues<WorkspaceSettingsSection>())
+            {
+                settings.ShowSection(section);
+                var panel = (System.Windows.Controls.StackPanel)((System.Windows.Controls.ScrollViewer)((System.Windows.Controls.TabItem)tabs.SelectedItem).Content).Content;
+                Require(panel.Children.OfType<System.Windows.Controls.Button>().Any(button =>
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(button).StartsWith("host-settings-") && !button.IsEnabled),
+                    "Unknown current health offered a host editor; native settings must remain available without it.");
+            }
+            Require(local.Changes == 10 && owner.DesktopVersion.Length > 0, "Opening Settings changed the service or lost the native version.");
+            settings.Close();
         }
         catch (Exception error)
         {
@@ -390,24 +482,30 @@ internal static class WorkspaceChecks
         public SyntheticEntryPage? EntryPage;
         public string State = "stopped";
         public bool LoseNextReply;
+        public bool LoseReplyAfterEffect;
         public bool FailEntry;
+        public Action? AfterChange;
         public Uri? LastDestination;
         public TaskCompletionSource<Uri>? PendingEntry;
+        public TaskCompletionSource? PendingChange;
         public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
             ? [new("AmplifierUnified-0123456789abcdef", Root, Root + @"\bin\amplifier-unified.exe")]
             : throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
         public Task<LocalServiceObservation> Observe(InstalledService installation, LocalInstallation? expected = null)
         {
             Observations++;
-            if (expected != null && (installation.Root != expected.Root || installation.Launcher != expected.Launcher)) throw new InvalidDataException("Local fixture binding changed.");
-            return Task.FromResult(new LocalServiceObservation(expected?.Home ?? @"C:\Owned-fixture\app", expected?.Origin ?? Origin, State, State == "running"));
+            if (installation.Root != Root || expected != null && (installation.Root != expected.Root || installation.Launcher != expected.Launcher)) throw new InvalidDataException("Local fixture binding changed.");
+            return Task.FromResult(new LocalServiceObservation(expected?.Home ?? @"C:\Owned-fixture\app", Origin, State, State == "running"));
         }
-        public Task Change(LocalInstallation installation, string action)
+        public async Task Change(LocalInstallation installation, string action)
         {
             Changes++;
             if (installation.PendingAction != action) throw new InvalidDataException("Service intent must be saved before an effect.");
             if (LoseNextReply) { LoseNextReply = false; throw new IOException("Synthetic uncertain result."); }
-            State = action == "start" ? "running" : "stopped"; return Task.CompletedTask;
+            if (PendingChange != null) await PendingChange.Task;
+            State = action is "start" or "restart" ? "running" : "stopped";
+            if (LoseReplyAfterEffect) { LoseReplyAfterEffect = false; throw new IOException("Synthetic lost result after the service effect."); }
+            AfterChange?.Invoke();
         }
         public Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
         {

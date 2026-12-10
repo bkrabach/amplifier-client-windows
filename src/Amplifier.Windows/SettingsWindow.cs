@@ -24,12 +24,54 @@ internal sealed class SettingsWindow : Window
     private CancellationTokenSource? pairing;
     private bool closed;
     private readonly Dictionary<NoticeVisibility, RadioButton> noticeModes = new();
+    private readonly TabControl tabs = new() { TabStripPlacement = Dock.Left, Margin = new Thickness(16) };
+    private readonly Dictionary<WorkspaceSettingsSection, TabItem> sections = new();
+    private readonly List<TextBlock> scopes = new();
+    private readonly List<Button> hostButtons = new();
+    private readonly Dictionary<string, Button> serviceButtons = new();
+    private readonly TextBlock localStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) };
+    private readonly CheckBox showTempo = new() { Content = "Show Tempo on this PC", Margin = new Thickness(0, 12, 0, 18) };
+    private Registration? context;
     private bool updatingPreferences;
     public SettingsWindow(ClientController owner)
     {
-        this.owner = owner;Title = owner.Preview ? "Amplifier Preview Settings · synthetic activity" : "Amplifier Settings";Width = 720;Height = 610;MinWidth = 640;MinHeight = 500;WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        var tabs = new TabControl { Margin = new Thickness(18) };Content = tabs;
-        var appearance = new StackPanel { Margin = new Thickness(22) };
+        this.owner = owner;Title = owner.Preview ? "Amplifier Preview Settings · synthetic activity" : "Amplifier Settings";Width = 940;Height = 700;MinWidth = 800;MinHeight = 520;WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Content = tabs;
+        StackPanel Page(WorkspaceSettingsSection section)
+        {
+            var panel = new StackPanel { Margin = new Thickness(24) };
+            var title = WorkspacePolicy.SettingsTitle(section);
+            panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            var scope = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 12) };
+            panel.Children.Add(scope); scopes.Add(scope);
+            var host = new Button { Content = "Choose a computer for host settings", HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 0, 18) };
+            AutomationProperties.SetAutomationId(host, "host-settings-" + section.ToString().ToLowerInvariant());
+            host.Click += (_, _) => { if (context is { } selected) Act(() => owner.OpenHostSettings(selected, section)); };
+            panel.Children.Add(host); hostButtons.Add(host);
+            panel.Children.Add(new Separator { Margin = new Thickness(0, 0, 0, 18) });
+            var tab = new TabItem { Header = new TextBlock { Text = title, Width = 196, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 4, 10) },
+                Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
+            AutomationProperties.SetName(tab, title);
+            AutomationProperties.SetAutomationId(tab, "settings-" + section.ToString().ToLowerInvariant());
+            sections.Add(section, tab); tabs.Items.Add(tab);
+            return panel;
+        }
+        static void Text(Panel panel, string text) => panel.Children.Add(new TextBlock {
+            Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
+        var general = Page(WorkspaceSettingsSection.General);
+        Text(general, "On this PC");
+        Text(general, "Amplifier " + owner.DesktopVersion + "\n\nClose a window to keep Amplifier and its service running. Quit offers to stop this PC’s service; other computers stay independent.");
+        Text(general, "Chat and input preferences belong to the named computer’s settings above.");
+        var ai = Page(WorkspaceSettingsSection.AI);
+        Text(ai, "Manage AI connections and tools in the named computer’s settings above. These choices stay with that computer.");
+        var connection = Page(WorkspaceSettingsSection.Computers);
+        var appearance = Page(WorkspaceSettingsSection.Appearance);
+        var updates = Page(WorkspaceSettingsSection.Updates);
+        var privacy = Page(WorkspaceSettingsSection.Privacy);
+        Text(privacy, "Data, access and sign-in controls belong to the named computer’s settings above. Each saved computer has its own web sign-in. Forgetting a computer does not delete its chats.");
+        Text(privacy, "Appearance and Tempo preferences stay on this PC. Manage saved computers and their separate Tempo connections in Computers & connections.");
+
         appearance.Children.Add(new TextBlock { Text = "Make Tempo yours", FontSize = 24, FontWeight = FontWeights.SemiBold });
         appearance.Children.Add(new TextBlock { Text = "Choose a shape, color and glass. Changes appear immediately.", Margin = new Thickness(0, 8, 0, 16) });
         var finishes = new StackPanel { Orientation = Orientation.Horizontal };
@@ -54,9 +96,12 @@ internal sealed class SettingsWindow : Window
             var card = new StackPanel();card.Children.Add(art);card.Children.Add(new TextBlock { Text = shape == "d20" ? "d20" : char.ToUpper(shape[0]) + shape[1..], HorizontalAlignment = HorizontalAlignment.Center });
             var button = new Button { Content = card, Margin = new Thickness(4), Padding = new Thickness(8) };AutomationProperties.SetName(button, shape + " avatar");button.Click += (_, _) => { owner.Preferences.Shape = shape;owner.PreferencesChanged(); };shapes.Children.Add(button);
         }
-        appearance.Children.Add(shapes);tabs.Items.Add(new TabItem { Header = "Appearance", Content = appearance });
+        appearance.Children.Add(shapes);
+        showTempo.IsChecked = !owner.Preferences.HideTempo;
+        showTempo.Click += (_, _) => { if (showTempo.IsChecked == owner.Preferences.HideTempo) owner.ToggleTempo(); };
+        appearance.Children.Add(showTempo);
 
-        var tempo = new StackPanel { Margin = new Thickness(22) };
+        var tempo = new StackPanel { Margin = new Thickness(0, 24, 0, 0) };
         tempo.Children.Add(new TextBlock { Text = "Notices around Tempo", FontSize = 24, Margin = new Thickness(0, 0, 0, 20) });
         var visibility = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var mode in Enum.GetValues<NoticeVisibility>())
@@ -71,12 +116,11 @@ internal sealed class SettingsWindow : Window
         sizes.SelectionChanged += (_, _) => { if (sizes.SelectedItem is NoticeSize size) { owner.Preferences.NoticeSize = size;owner.PreferencesChanged(); } };
         tempo.Children.Add(new Label { Content = "Notification size", Target = sizes });tempo.Children.Add(sizes);
         Toggle(tempo, "Include ongoing work", owner.Preferences.IncludeWorking, v => owner.Preferences.IncludeWorking = v);
-        Toggle(tempo, "Group notices by service", owner.Preferences.GroupByService, v => owner.Preferences.GroupByService = v);
-        Toggle(tempo, "Show service headings when grouped", owner.Preferences.ServiceHeadings, v => owner.Preferences.ServiceHeadings = v);
-        tempo.Children.Add(new TextBlock { Text = "Without grouping, attention is sorted across all services. Drag the notice header to resize; reach the complete list to follow its size automatically.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 24, 0, 0) });
-        tabs.Items.Add(new TabItem { Header = "Tempo", Content = tempo });
+        Toggle(tempo, "Group notices by computer", owner.Preferences.GroupByService, v => owner.Preferences.GroupByService = v);
+        Toggle(tempo, "Show computer headings when grouped", owner.Preferences.ServiceHeadings, v => owner.Preferences.ServiceHeadings = v);
+        tempo.Children.Add(new TextBlock { Text = "Without grouping, attention is sorted across computers. Drag the notice header to resize; reach the complete list to follow its size automatically.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 24, 0, 0) });
+        appearance.Children.Add(tempo);
 
-        var connection = new StackPanel { Margin = new Thickness(22) };
         if (!owner.Preview && owner.Preferences.LocalInstallation == null)
         {
             var usePC = new Button { Content = "Use this PC", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 0, 18) };
@@ -88,19 +132,48 @@ internal sealed class SettingsWindow : Window
         connection.Children.Add(new Label { Content = "Amplifier address", Target = address });connection.Children.Add(address);
         AutomationProperties.SetName(address, "Amplifier address");
         connection.Children.Add(new Label { Content = "Name (optional)", Target = name });connection.Children.Add(name);
-        AutomationProperties.SetName(name, "Service name");
+        AutomationProperties.SetName(name, "Computer name");
         connection.Children.Add(pairingStatus);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };actions.Children.Add(connect);
         var cancel = new Button { Content = "Cancel", Margin = new Thickness(8, 0, 0, 0) };cancel.Click += (_, _) => pairing?.Cancel();actions.Children.Add(cancel);connection.Children.Add(actions);
         connect.IsEnabled = !owner.Preview;
         if (owner.Preview) pairingStatus.Text = "Connections are disabled in this isolated animation preview.";
         connect.Click += (_, _) => Act(() => { owner.AddComputer(new Endpoint(address.Text), name.Text); address.Clear(); name.Clear(); });
-        tabs.Items.Insert(0, new TabItem { Header = "Computers", Content = new ScrollViewer { Content = connection } });
-
-        var about = new TextBlock { Margin = new Thickness(22), TextWrapping = TextWrapping.Wrap, Text = "Amplifier · development preview\n\nOpen your computers in separate windows. Each computer has its own sign-in. Enable Tempo for optional desktop notices.\n\nThis preview connects to existing Amplifier services. Use this PC connects to its existing installed service. Signed integrated installation, notifications and physical-device acceptance are not yet qualified." };
-        tabs.Items.Add(new TabItem { Header = "About", Content = about });
-        owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;foreach (var art in previews) art.Dispose(); };
-        LoadPreviews();UpdateServices();tabs.SelectedIndex = 0;
+        Text(updates, "Service on this PC");
+        AutomationProperties.SetAutomationId(localStatus, "local-service-status"); updates.Children.Add(localStatus);
+        var serviceActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
+        foreach (var action in new[] { "start", "stop", "restart" })
+        {
+            var button = new Button { Content = char.ToUpperInvariant(action[0]) + action[1..] + " Amplifier", Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 8) };
+            AutomationProperties.SetAutomationId(button, "local-service-" + action);
+            button.Click += (_, _) => owner.RequestLocalAction(action); serviceActions.Children.Add(button); serviceButtons.Add(action, button);
+        }
+        var check = new Button { Content = "Check status", Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 8), IsEnabled = !owner.Preview };
+        check.Click += async (_, _) => await owner.CheckLocalStatus(); serviceActions.Children.Add(check);
+        updates.Children.Add(serviceActions);
+        var repair = new Button { Content = "Repair Amplifier on this PC…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 0, 12), IsEnabled = !owner.Preview };
+        repair.Click += (_, _) => owner.OpenRepairGuide(); updates.Children.Add(repair);
+        Text(updates, "Open the Windows Setup guide, then use Amplifier Setup under your usual Windows account and choose Repair. Your chats and settings are kept. This does not repair a remote computer.");
+        Text(updates, "Desktop app: " + owner.DesktopVersion + "\nDesktop app updates are installed through Amplifier Setup. No desktop update check has been made.");
+        Text(updates, "Use the named computer’s settings above for its update channel, service and included tools.");
+        owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;owner.Changed += UpdateContext;
+        Closed += (_, _) => { closed = true;pairing?.Cancel();owner.Changed -= UpdateNoticeModes;owner.Changed -= UpdateServices;owner.Changed -= UpdateContext;foreach (var art in previews) art.Dispose(); };
+        LoadPreviews();UpdateServices();UpdateContext();ShowSection(WorkspaceSettingsSection.General);
+    }
+    internal void SetContext(Registration? selected) { context = selected; UpdateContext(); }
+    internal void ShowSection(WorkspaceSettingsSection section) => tabs.SelectedItem = sections[section];
+    private void UpdateContext()
+    {
+        var selected = context is { } saved ? owner.Preferences.Services.FirstOrDefault(x => x.Id == saved.Id && x.Address == saved.Address && x.HostIdentity == saved.HostIdentity) : null;
+        var available = selected != null && owner.CanOpenHostSettings(selected);
+        var scope = selected == null ? "Desktop preferences stay on this PC. Choose a saved computer below Computers & connections for host settings."
+            : "Host settings: " + selected.Label + ". Desktop preferences below stay on this PC."
+                + (!available && owner.Preferences.LocalInstallation?.RegistrationId == selected.Id
+                    ? " Start or check this PC’s service in Updates & repair; local preferences remain available." : "");
+        foreach (var label in scopes) label.Text = scope;
+        foreach (var button in hostButtons) { button.Content = selected == null ? "Choose a computer for host settings" : "Open settings on " + selected.Label; button.IsEnabled = available; }
+        localStatus.Text = owner.LocalStatus;
+        foreach (var (action, button) in serviceButtons) button.IsEnabled = owner.CanChangeLocal(action);
     }
     private void Toggle(Panel panel, string label, bool initial, Action<bool> update)
     {
@@ -110,6 +183,7 @@ internal sealed class SettingsWindow : Window
     private void UpdateNoticeModes()
     {
         updatingPreferences = true;
+        showTempo.IsChecked = !owner.Preferences.HideTempo;
         foreach (var (mode, control) in noticeModes) control.IsChecked = owner.Preferences.Visibility == mode;
         updatingPreferences = false;
     }
@@ -133,6 +207,7 @@ internal sealed class SettingsWindow : Window
             }
             Action("Open", () => owner.OpenComputer(registration.Id));
             Action("New window", () => owner.OpenComputer(registration.Id, newWindow: true));
+            Action("Settings", () => { SetContext(registration); ShowSection(WorkspaceSettingsSection.General); });
             var more = new Button { Content = "More", Margin = new Thickness(0, 0, 6, 6), IsEnabled = !owner.Preview };
             var menu = new ContextMenu(); more.ContextMenu = menu; more.Click += (_, _) => { menu.PlacementTarget = more; menu.IsOpen = true; }; actions.Children.Add(more);
             void MenuAction(string label, Action action)
@@ -172,7 +247,7 @@ internal sealed class SettingsWindow : Window
             await owner.RegisterAsync(endpoint, label, token, active.Token, registration.Id);
             pairingStatus.Text = "Tempo connected. Show Tempo from the Amplifier tray menu.";
         }
-        catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "Connection request canceled or expired. Saved services are unchanged."; }
+        catch (OperationCanceledException) { if (!closed) pairingStatus.Text = "Connection request canceled or expired. Saved computers are unchanged."; }
         catch (Exception error) { if (!closed) pairingStatus.Text = error.Message; }
         finally { if (pairing == active) { pairing = null;connect.IsEnabled = true; }active.Dispose(); }
     }

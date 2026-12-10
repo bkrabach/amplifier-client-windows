@@ -20,8 +20,7 @@ public static class LocalBrowserEntry
 
     public static string[] Arguments(LocalInstallation installation, Uri destination)
     {
-        if (installation.PendingAction != null
-            || WorkspacePolicy.Classify(Origin(installation.Origin), destination) != WorkspaceNavigation.Inside)
+        if (WorkspacePolicy.Classify(Origin(installation.Origin), destination) != WorkspaceNavigation.Inside)
             throw new InvalidDataException("The local workspace is not ready for sign-in.");
         return ["--data-dir", installation.Home, "open", "--native-json", "--next",
             destination.PathAndQuery + destination.Fragment];

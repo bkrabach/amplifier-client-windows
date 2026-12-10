@@ -52,8 +52,32 @@ public sealed record WorkspaceActivation(string? ComputerId = null, string? Chat
 
 public enum WorkspaceNavigation { Inside, Browser, Refuse }
 
+public enum WorkspaceSettingsSection { General, AI, Computers, Appearance, Updates, Privacy }
+
 public static class WorkspacePolicy
 {
+    public static string SettingsTitle(WorkspaceSettingsSection section) => section switch {
+        WorkspaceSettingsSection.General => "General", WorkspaceSettingsSection.AI => "AI & tools",
+        WorkspaceSettingsSection.Computers => "Computers & connections",
+        WorkspaceSettingsSection.Appearance => "Appearance & notifications",
+        WorkspaceSettingsSection.Updates => "Updates & repair", WorkspaceSettingsSection.Privacy => "Privacy & data",
+        _ => throw new ArgumentOutOfRangeException(nameof(section))
+    };
+
+    public static Uri SettingsDestination(Registration captured, Registration? current, WorkspaceSettingsSection section)
+    {
+        if (current == null || captured.Id != current.Id || captured.Address != current.Address
+            || captured.HostIdentity != current.HostIdentity)
+            throw new InvalidOperationException("This computer changed. Choose it again in Settings.");
+        var page = section switch {
+            WorkspaceSettingsSection.General => "chat-input", WorkspaceSettingsSection.AI => "ai-connections",
+            WorkspaceSettingsSection.Computers => "computers", WorkspaceSettingsSection.Appearance => "appearance",
+            WorkspaceSettingsSection.Updates => "updates", WorkspaceSettingsSection.Privacy => "privacy",
+            _ => throw new ArgumentOutOfRangeException(nameof(section))
+        };
+        return new Uri(new Endpoint(captured.Address).Origin, "/?settings=" + page);
+    }
+
     // This directory name carries no URL, account label, credential or filesystem input.
     // Two registrations of the same origin deliberately have separate browser sessions.
     public static string SessionKey(Registration registration)

@@ -99,7 +99,7 @@ internal sealed class WorkspaceWindow : Window
         Item(commands, "_Forward", () => current.Forward(), "Alt+Right");
         Item(commands, "_Reload", () => current.Reload(), "Ctrl+R");
         Item(commands, "Full _screen", chrome.ToggleFullScreen, "F11");
-        commands.Items.Add(new Separator()); Item(commands, "_Settings…", owner.OpenSettings);
+        commands.Items.Add(new Separator()); Item(commands, "_Settings…", () => owner.OpenSettings(current.Registration));
         Item(commands, "_Close window", Close, "Ctrl+W"); Item(commands, "_Quit Amplifier", owner.Quit);
         PreviewKeyDown += Shortcut;
         Present(registration, destination);
@@ -187,7 +187,7 @@ internal sealed class WorkspaceWindow : Window
             };
             computers.Items.Add(item);
         }
-        computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", owner.OpenSettings);
+        computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", () => owner.OpenSettings(current.Registration, WorkspaceSettingsSection.Computers));
         current.RefreshPresentation(selected?.Label);
     }
     public void BringForward()

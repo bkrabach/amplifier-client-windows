@@ -39,12 +39,21 @@ Source implementation, physical acceptance and published delivery are distinct.
   current-window geometry and open that native menu; it grants no credentials,
   service control or general native script bridge. Unavailable and older pages
   retain native window controls and menus without a duplicate navigation toolbar.
+  Settings has the shared six groups and keeps native preferences available when
+  host settings are unavailable. A host Settings link captures that computer's
+  registration and identity rather than following a later preferred computer.
 - **WP7: Lifecycle and delivery.** Close leaves the app and managed service running.
   Quit ends the app and only its managed local service, with an active-work choice.
   Remote-only use starts no local host. New local installs start their service at
   sign-in; existing choices are kept. New users have Tempo hidden. Signed delivery
   and updates preserve settings and saved intent. Unsupported lifecycle integration
   and unsigned development builds are labeled honestly.
+  The tray shows the installed owner's local service status. Start, Stop and
+  Restart use that same owner; an uncertain issued action is retained and never
+  automatically replayed. Current verified state permits new explicit actions;
+  historical uncertainty does not disable a healthy computer. Native version display is the running desktop version,
+  not a claim that a desktop update check passed. Repair names this PC and uses
+  ordinary Windows Setup while preserving the host's separate update settings.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.
