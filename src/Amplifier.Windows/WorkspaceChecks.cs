@@ -627,18 +627,21 @@ internal static class WorkspaceChecks
         Require(owner.Preferences.LocalInstallation!.NativeRequest == null && !owner.CanUpdateNative && !owner.CanFinishNative
             && AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser).LocalInstallation?.NativeRequest == null,
             "A correlated preparation either retained the duplicate request fence or authorized early finish/restaging.");
-        local.NativeState = local.NativeState with { NativeUpdate = ready };
-        await owner.CheckNativeStatus();
-        Require(owner.CanFinishNative && !owner.CanUpdateNative && owner.NativeMaintenance?.NativeUpdate == ready,
-            "The exact observed ready request did not permit the ordinary finish action.");
-
         var refused = new SyntheticNativeFinish { RefuseReady = true };
         local.NextNativeFinish = refused;
-        await owner.ReopenForNativeUpdate();
+        local.NativeState = local.NativeState with { NativeUpdate = ready };
+        // No second click, visible Settings pane or another install command:
+        // the original Update action carries through to its exact ready result.
+        await owner.CheckNativeStatus();
         Require(refused.ReadyCalls == 1 && refused.Commits == 0 && refused.Disposed
             && !owner.NativeUpdateBusy && !owner.AppRestartReady && owner.Preferences.WorkspaceRestart == null
-            && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled) && local.Changes == serviceChanges,
-            "A refused helper READY committed, stranded workspaces or changed the installed service.");
+            && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled) && local.Changes == serviceChanges
+            && local.NativeFinishes == 1 && local.NativeCommands == commands + 2
+            && owner.CanFinishNative && !owner.CanUpdateNative,
+            "One Update did not enter its exact finish once, or refusal changed workspaces or the service.");
+        await owner.CheckNativeStatus();
+        Require(local.NativeFinishes == 1 && refused.ReadyCalls == 1 && owner.CanFinishNative,
+            "A later observation retried the refused automatic finish instead of offering explicit recovery.");
 
         var waiting = new SyntheticNativeFinish { WaitForCancellation = true };
         local.NextNativeFinish = waiting;
@@ -712,6 +715,29 @@ internal static class WorkspaceChecks
             && local.Changes == serviceChanges && local.Entries == entryCount
             && (owner.Preferences.LocalInstallation with { NativeRequest = null }) == originalBinding,
             "Unknown Update was replayed, lost its identity, changed installation authority or touched the service.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready with { RequestId = unknown.Id } };
+        await owner.CheckNativeStatus();
+        Require(owner.CanFinishNative && local.NativeFinishes == 3 && local.NativeCommands == commands + 3,
+            "A later ready receipt automatically reopened an Update whose original acceptance was uncertain.");
+        using (var reopened = new ClientController(state, localService: local))
+        {
+            await reopened.CheckNativeStatus();
+            Require(reopened.CanFinishNative && local.NativeFinishes == 3 && local.NativeCommands == commands + 3,
+                "Reading a saved preparation after app startup replayed the previous process's continuation.");
+        }
+        local.NativeState = local.NativeState with { NativeUpdate = ready with {
+            Status = "failed", ReadyToExit = false, RequestSha256 = null, Message = "The preparation failed." } };
+        await owner.CheckNativeStatus();
+        await owner.RunNativeCommand("updates.install");
+        var unobserved = owner.Preferences.LocalInstallation!.NativeRequest!;
+        local.LoseMaintenanceReply = true;
+        await owner.CheckNativeStatus();
+        Require(owner.NativeMaintenance == null && local.NativeFinishes == 3,
+            "Unavailable status was treated as permission to finish the accepted Update.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready with { RequestId = unobserved.Id } };
+        await owner.CheckNativeStatus();
+        Require(owner.CanFinishNative && local.NativeFinishes == 3 && local.NativeCommands == commands + 4,
+            "Recovering a failed status observation silently retried an ended update continuation.");
         local.BeforeNativeCommand = null;
     }
     private static async Task LocalEntryWorkspace(ClientController owner, SyntheticInstalledService local,
@@ -963,7 +989,7 @@ internal static class WorkspaceChecks
             new("current", "You're up to date", "The observed components are ready."), 1234.25, "1.0.0",
             new("1.0.0", "1.1.0", new string('b', 40), "update", true, "An app update is available."), null);
         public NativeCommandIntent? LastNativeCommand;
-        public bool LoseNativeReply;
+        public bool LoseNativeReply, LoseMaintenanceReply;
         public Action<LocalInstallation, NativeCommandIntent>? BeforeNativeCommand;
         public SyntheticNativeFinish? NextNativeFinish;
         public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
@@ -996,6 +1022,7 @@ internal static class WorkspaceChecks
         public Task<NativeMaintenance> Maintenance(LocalInstallation installation)
         {
             NativeObservations++;
+            if (LoseMaintenanceReply) { LoseMaintenanceReply = false; throw new IOException("Synthetic unavailable native maintenance status."); }
             if (installation.Root != Root || installation.Origin != Origin || State != "running")
                 throw new InvalidDataException("Synthetic native update observation is unavailable.");
             return Task.FromResult(NativeState);

@@ -43,6 +43,7 @@ internal sealed class ClientController : IDisposable
     private bool nativeBusy, nativeReading;
     private readonly HashSet<object> nativeObservers = new();
     private CancellationTokenSource? nativeObservation, nativeRestart;
+    private LocalInstallation? nativeUpdateToFinish;
     internal NativeMaintenance? NativeMaintenance { get; private set; }
     internal string? NativeUpdateMessage { get; private set; }
     internal bool NativeUpdateBusy => nativeBusy;
@@ -195,7 +196,12 @@ internal sealed class ClientController : IDisposable
     {
         if (visible && !Preview && !disposed) nativeObservers.Add(viewer);
         else nativeObservers.Remove(viewer);
-        if (nativeObservers.Count == 0) { nativeObservation?.Cancel(); nativeObservation = null; return; }
+        UpdateNativeObservation();
+    }
+    private void UpdateNativeObservation()
+    {
+        if (disposed || nativeObservers.Count == 0 && nativeUpdateToFinish == null)
+        { nativeObservation?.Cancel(); nativeObservation = null; return; }
         if (nativeObservation != null) return;
         nativeObservation = new CancellationTokenSource();
         _ = ObserveNativeUpdates(nativeObservation);
@@ -215,6 +221,13 @@ internal sealed class ClientController : IDisposable
     }
     internal async Task CheckNativeStatus()
     {
+        if (nativeUpdateToFinish is { } capturedUpdate
+            && (Preferences.LocalInstallation is not { } installation
+                || installation with { NativeRequest = capturedUpdate.NativeRequest } != capturedUpdate))
+        {
+            nativeUpdateToFinish = null;
+            UpdateNativeObservation();
+        }
         if (Preview || disposed || nativeBusy || nativeReading || localBusy || workspaces.Restarting
             || Preferences.LocalInstallation is not { } binding) return;
         nativeReading = true;
@@ -238,6 +251,21 @@ internal sealed class ClientController : IDisposable
             }
         }
         finally { nativeReading = false; if (!disposed) Refresh(); }
+        if (nativeUpdateToFinish is not { NativeRequest: { } acceptedIntent } captured) return;
+        if (Preferences.LocalInstallation is not { } selected
+            || selected with { NativeRequest = acceptedIntent } != captured || NativeMaintenance == null)
+        {
+            nativeUpdateToFinish = null;
+            UpdateNativeObservation();
+            return;
+        }
+        if (NativeMaintenance.NativeUpdate is not { } request || request.RequestId != acceptedIntent.Id) return;
+        if (request.Status == "preparing") return;
+        // Consume this process's explicit Update intent once. A failed or
+        // cancelled reopen remains an explicit recovery, never a timer retry.
+        nativeUpdateToFinish = null;
+        UpdateNativeObservation();
+        if (CanFinishNative) await ReopenForNativeUpdate();
     }
     internal async Task RunNativeCommand(string action)
     {
@@ -256,8 +284,9 @@ internal sealed class ClientController : IDisposable
             var receipt = await localService.NativeCommand(pending, intent);
             if (disposed || !ReferenceEquals(Preferences.LocalInstallation, pending)) return;
             if (receipt.Accepted == false) LocalBinding(pending with { NativeRequest = null });
+            if (action == "updates.install" && receipt.Accepted == true) nativeUpdateToFinish = pending;
             NativeUpdateMessage = receipt.Status == "accepted"
-                ? action == "updates.check" ? "Check requested. The current observed status is shown below." : "Update requested. Waiting for the installed service's result."
+                ? action == "updates.check" ? "Check requested. The current observed status is shown below." : "Preparing the update. Amplifier will reopen when it is ready."
                 : receipt.Message;
         }
         catch (ServiceCommandNotStarted)
@@ -275,12 +304,14 @@ internal sealed class ClientController : IDisposable
             NativeUpdateMessage = saved ? "The app update request has not confirmed its result. Its saved request is kept; nothing will be sent again automatically."
                 : "The app update request could not be saved. No update command was sent.";
         }
-        finally { nativeBusy = false; if (!disposed) Refresh(); }
+        finally { nativeBusy = false; if (!disposed) { Refresh(); UpdateNativeObservation(); } }
     }
     internal async Task ReopenForNativeUpdate()
     {
         if (!CanFinishNative || Preferences.LocalInstallation is not { } binding
             || NativeMaintenance?.NativeUpdate is not { CanRestart: true } request) return;
+        nativeUpdateToFinish = null;
+        UpdateNativeObservation();
         nativeBusy = true;
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         nativeRestart = cancellation;

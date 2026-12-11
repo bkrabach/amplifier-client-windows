@@ -23,6 +23,27 @@ public partial class App : Application
             catch (WebView2RuntimeNotFoundException) { Shutdown(1); }
             return;
         }
+        if (e.Args.Length == 3 && e.Args[0] == "--workspace-self-test" && e.Args[1] == "--installed-update")
+        {
+            try
+            {
+                // This explicit disposable-account check owns the ordinary
+                // singleton/profile. Never forward it into an existing app.
+                var pipeName = ActivationPipe.Name(false);
+                singleton = new Mutex(true, "Local\\" + pipeName, out var first);
+                if (!first) throw new InvalidOperationException("Another Amplifier app is open.");
+                var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows");
+                controller = await InstalledUpdateChecks.Open(e.Args[2], directory);
+                activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => controller.ActivateNative(command)).Task.Unwrap());
+            }
+            catch (Exception)
+            {
+                // No raw paths, saved content or underlying command output.
+                MessageBox.Show("The installed update check was refused. Keep its original stage and check the explicit disposable-account plan.", "Amplifier checks");
+                Shutdown(1);
+            }
+            return;
+        }
         if (e.Args.SequenceEqual(new[] { "--workspace-self-test" }))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
@@ -40,7 +61,7 @@ public partial class App : Application
         if (e.Args.Contains("--self-test", StringComparer.Ordinal))
         {
             var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
-            try { NativeChecks.Run(results);Shutdown(0); }
+            try { InstalledUpdateChecks.CheckInputReader(); NativeChecks.Run(results);Shutdown(0); }
             catch (Exception error) { Directory.CreateDirectory(results);File.WriteAllText(Path.Combine(results, "failure.txt"), error.ToString());Shutdown(1); }
             return;
         }

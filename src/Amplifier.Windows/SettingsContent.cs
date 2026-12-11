@@ -159,7 +159,7 @@ internal sealed class SettingsContent : UserControl, IDisposable
             else await owner.RunNativeCommand("updates.install");
         };
         appActions.Children.Add(checkApp); appActions.Children.Add(updateApp); updates.Children.Add(appActions);
-        Text(updates, "Reopening updates only this desktop app. Your service and its work keep running; your windows reopen when the update is ready.");
+        Text(updates, "Update app prepares the update and reopens Amplifier when it is ready. Your service and its work keep running; your windows are restored.");
         Text(updates, "Service on this PC");
         AutomationProperties.SetAutomationId(localStatus, "local-service-status"); updates.Children.Add(localStatus);
         var serviceActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };

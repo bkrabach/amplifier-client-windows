@@ -150,6 +150,14 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         if (!request.CanRestart || !observed.CanFinishNative || current is not { CanRestart: true } || current.RequestId != request.RequestId
             || current.Operation != request.Operation || current.RequestSha256 != request.RequestSha256)
             throw new InvalidDataException("The prepared app update changed. Check its current status before reopening.");
+        return StartNativeFinish(installation, request);
+    }
+    // The ordinary caller above retains authenticated offer admission. The
+    // installed workspace check uses this same launcher after binding its one
+    // explicit local stage; the installed helper independently verifies it.
+    internal static INativeUpdateFinish StartNativeFinish(LocalInstallation installation, NativeUpdateRequest request)
+    {
+        if (!request.CanRestart) throw new InvalidDataException("The native update is not ready.");
         var selected = NativeBinding(installation);
         using var parent = Process.GetCurrentProcess();
         var info = new ProcessStartInfo(selected.Launcher) { UseShellExecute = false, WorkingDirectory = selected.Root,

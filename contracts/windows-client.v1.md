@@ -71,11 +71,14 @@ Source implementation, physical acceptance and published delivery are distinct.
   close; refusal or cancellation leaves all windows usable. Reopening restores each
   distinct view in its original registered account and window. Recovery content stays
   browser-owned and never authorizes replay of uncertain input.
-  Updates & repair offers an explicit app check, preparation and reopening through
-  the installed owner's current update state. Accepted requests are not completed
+  Updates & repair offers an explicit app check and one Update app action that
+  prepares and reopens through the installed owner's current update state.
+  Accepted requests are not completed
   updates. Lost replies retain their original identity and never trigger another
-  preparation automatically. Final reopening requires the same ready installation
-  operation and every retained view; it never stops the service or active work.
+  preparation automatically. The accepted action continues once in the current
+  app process; uncertainty, refusal or cancellation requires explicit recovery.
+  Final reopening requires the same ready installation operation and every
+  retained view; it never stops the service or active work.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.
