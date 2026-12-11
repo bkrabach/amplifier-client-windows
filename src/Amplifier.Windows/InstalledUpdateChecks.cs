@@ -19,7 +19,7 @@ namespace Amplifier.Windows;
 
 /// Explicit installed replacement proof in an externally owned disposable account.
 /// The operator enters only new synthetic drafts through real controls and clicks
-/// Reopen. No web receiver, checkpoint, service projection or credential is seeded.
+/// Update once. No web receiver, checkpoint, service projection or credential is seeded.
 internal sealed class InstalledUpdateChecks : IInstalledLocalService
 {
     private sealed record Plan(int SchemaVersion, string Kind, string Scope, string AccountSid,
@@ -36,18 +36,17 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
     private readonly Plan plan;
     private readonly string input, inputHash, profile, observations;
     private readonly LocalInstallation binding;
-    private readonly NativeUpdateRequest offer;
+    private NativeCommandIntent? acceptedIntent;
+    private NativeUpdateRequest? offer;
     private FileStream? trace;
     private ClientController? owner;
     private string preferences = "";
-    private bool finishing;
+    private bool commandAttempted, finishing;
 
     private InstalledUpdateChecks(string input, string profile, Plan plan, string inputHash, LocalInstallation binding)
     {
         this.input = input; this.profile = profile; this.plan = plan; this.inputHash = inputHash; this.binding = binding;
         observations = Path.Combine(Path.GetDirectoryName(input)!, "observations.jsonl");
-        offer = new(plan.Operation, plan.Operation, "native-ready", true, plan.RequestSha256, plan.Channel,
-            "Explicit installed workspace check: the retained local native stage is ready.");
     }
 
     internal static async Task<ClientController> Open(string input, string profile)
@@ -100,7 +99,8 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
 
     private void Verify(LocalInstallation installation)
     {
-        if (installation != binding || binding.RegistryKey != plan.RegistryKey || binding.Root != plan.Root
+        if (installation != binding && (acceptedIntent == null || installation != binding with { NativeRequest = acceptedIntent })
+            || binding.RegistryKey != plan.RegistryKey || binding.Root != plan.Root
             || binding.Home != plan.Home || binding.Origin != plan.Origin
             || binding.Launcher != Path.Combine(plan.Root, "bin", "amplifier-unified.exe")
             || Environment.ProcessPath != Path.Combine(plan.Root, "bin", "desktop", "Amplifier.exe")
@@ -149,7 +149,24 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         return result;
     }
     public Task Change(LocalInstallation installation, string action) => throw new ServiceCommandNotStarted(Refused());
-    public Task<NativeCommandReceipt> NativeCommand(LocalInstallation installation, NativeCommandIntent intent) => throw new ServiceCommandNotStarted(Refused());
+    public async Task<NativeCommandReceipt> NativeCommand(LocalInstallation installation, NativeCommandIntent intent)
+    {
+        if (commandAttempted || !intent.IsValid || intent.Action != "updates.install"
+            || installation != binding with { NativeRequest = intent } || owner == null)
+            throw new ServiceCommandNotStarted(Refused());
+        commandAttempted = true;
+        // The local stage already exists and is verified. This explicit adapter
+        // accepts one click in memory; it never issues or replays a service command.
+        await Maintenance(binding);
+        Verify(binding);
+        var saved = AtomicFile.Read<Preferences>(Path.Combine(profile, "preferences.json"), () => throw Refused());
+        if (saved.LocalInstallation != installation || owner.Preferences.LocalInstallation != installation) throw Refused();
+        acceptedIntent = intent;
+        offer = new(intent.Id, plan.Operation, "native-ready", true, plan.RequestSha256, plan.Channel,
+            "Explicit installed workspace check: the retained local native stage is ready.");
+        Record("accepted", new { requestId = intent.Id, localStageOnly = true });
+        return new(intent.Id, intent.Action, "accepted", true, false, "Local installed check accepted.");
+    }
     public async Task<Uri> BrowserEntry(LocalInstallation installation, Uri destination)
     {
         Verify(installation);
@@ -162,7 +179,7 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         Verify(installation);
         return WithOffer(current, plan, offer);
     }
-    private static NativeMaintenance WithOffer(NativeMaintenance current, Plan plan, NativeUpdateRequest offer)
+    private static NativeMaintenance WithOffer(NativeMaintenance current, Plan plan, NativeUpdateRequest? offer)
     {
         if (current.Channel != plan.Channel || current.ApplicationVersion != plan.ApplicationVersion
             || current.NativeUpdate != null) throw Refused();
@@ -171,7 +188,9 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         // This baseline requires no prior native offer, even a terminal one;
         // repeated installed updates are not covered. Component-check phase is
         // independent: the real stage/helper owns unchanged-host admission.
-        return current with { NativeUpdate = offer };
+        return current with { NativeUpdate = offer,
+            NativeApplication = new(current.NativeApplication?.Current, current.NativeApplication?.Latest,
+                plan.TargetSource, "update", true, "Explicit installed workspace check using the verified retained stage.") };
     }
     public async Task<INativeUpdateFinish> FinishNative(LocalInstallation installation, NativeUpdateRequest request)
     {
@@ -180,7 +199,7 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         var phase = "admission";
         try
         {
-            if (request != offer || owner == null || PreferenceIdentity(owner.Preferences) != preferences) throw Refused();
+            if (acceptedIntent == null || request != offer || owner == null || PreferenceIdentity(owner.Preferences) != preferences) throw Refused();
             var windows = Application.Current.Windows.OfType<WorkspaceWindow>().Select(x => x.RestartState()).ToList();
             CheckWorkspace(windows);
             phase = "maintenance";
@@ -347,10 +366,14 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         {
             var current = new NativeMaintenance(plan.Channel, phase, "Original component state.",
                 new("current", "Current", "Unchanged"), 1234.25, plan.ApplicationVersion, null, null);
+            var available = WithOffer(current, plan, null);
+            if (available.NativeUpdate != null || available.CanFinishNative
+                || available.NativeApplication is not { UpdateAvailable: true, Status: "update" } selected
+                || selected.Source != plan.TargetSource) throw Refused();
             var projected = WithOffer(current, plan, offer);
             // The pure adapter has no command/service owner; every observed
             // component field is retained, rather than reclassified as idle.
-            if (projected != current with { NativeUpdate = offer } || !projected.CanFinishNative) throw Refused();
+            if (projected != available with { NativeUpdate = offer } || !projected.CanFinishNative) throw Refused();
             foreach (var conflict in new[] { current with { Channel = "experimental" },
                 current with { ApplicationVersion = "0.0.0" },
                 current with { NativeUpdate = offer with { Status = "installed", ReadyToExit = false } },
