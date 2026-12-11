@@ -446,6 +446,9 @@ internal sealed class WorkspaceWindow : Window
             pages.Visibility = Visibility.Visible; ShowMountedSettings();
         }
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
+        // Adding a view to a loaded tree can raise its visibility events before
+        // it becomes current. Selection supplies the final initialization edge.
+        _ = current.InitializePresented();
         if (!current.Available) ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General);
         RefreshComputers();
         current.RefreshPresentation();
@@ -563,7 +566,7 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
         web.ZoomFactorChanged += (_, _) => RefreshPresentation();
         web.SizeChanged += (_, _) => RefreshPresentation();
     }
-    private async Task InitializePresented()
+    internal async Task InitializePresented()
     {
         if (disposed || initialized || !Root.IsVisible || !window.IsCurrent(this)) return;
         // Restored hidden views retain only their identity and browser-owned
