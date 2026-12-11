@@ -75,9 +75,13 @@ public partial class App : Application
                 await controller.ActivateNative(activation);
                 if (!activation.Workspace.Background) { Shutdown(); return; }
             }
+            var restoredRestart = await controller.RestoreAppRestart();
             controller.Start();
             activationPipe = new ActivationPipe(pipeName, command => Dispatcher.InvokeAsync(() => controller.ActivateNative(command)).Task.Unwrap());
-            if (activation.InstallationKey == null) await controller.ActivateNative(activation);
+            // Restoring an intentionally empty workspace set must not open/start
+            // the preferred local computer. A new explicit destination still acts.
+            if (activation.InstallationKey == null && !(restoredRestart && activation.Workspace == new WorkspaceActivation()))
+                await controller.ActivateNative(activation);
         }
         catch (Exception error)
         {

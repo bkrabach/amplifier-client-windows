@@ -34,6 +34,11 @@ internal sealed class SettingsContent : UserControl, IDisposable
     internal ComboBox GroupChooser => groups;
     private readonly Dictionary<string, Button> serviceButtons = new();
     private readonly TextBlock localStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) };
+    private readonly TextBlock appVersions = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
+    private readonly TextBlock appUpdateStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+    private readonly TextBlock observedUpdateStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+    private readonly Button checkApp = new() { Content = "Check for app updates", Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 8) };
+    private readonly Button updateApp = new() { Content = "Update app", Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 8) };
     private readonly CheckBox showTempo = new() { Content = "Show Tempo on this PC", Margin = new Thickness(0, 12, 0, 18) };
     private Registration? context;
     private bool updatingPreferences;
@@ -141,6 +146,20 @@ internal sealed class SettingsContent : UserControl, IDisposable
         connect.IsEnabled = !owner.Preview;
         if (owner.Preview) pairingStatus.Text = "Connections are disabled in this isolated animation preview.";
         connect.Click += (_, _) => Act(() => { owner.AddComputer(new Endpoint(address.Text), name.Text); address.Clear(); name.Clear(); });
+        Text(updates, "App on this PC");
+        AutomationProperties.SetAutomationId(appUpdateStatus, "native-app-update-status");
+        AutomationProperties.SetAutomationId(appVersions, "native-app-versions");
+        updates.Children.Add(appVersions); updates.Children.Add(appUpdateStatus); updates.Children.Add(observedUpdateStatus);
+        var appActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        AutomationProperties.SetAutomationId(checkApp, "native-app-check");
+        AutomationProperties.SetAutomationId(updateApp, "native-app-update");
+        checkApp.Click += async (_, _) => await owner.RunNativeCommand("updates.check");
+        updateApp.Click += async (_, _) => {
+            if (owner.CanFinishNative) await owner.ReopenForNativeUpdate();
+            else await owner.RunNativeCommand("updates.install");
+        };
+        appActions.Children.Add(checkApp); appActions.Children.Add(updateApp); updates.Children.Add(appActions);
+        Text(updates, "Reopening updates only this desktop app. Your service and its work keep running; your windows reopen when the update is ready.");
         Text(updates, "Service on this PC");
         AutomationProperties.SetAutomationId(localStatus, "local-service-status"); updates.Children.Add(localStatus);
         var serviceActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
@@ -156,9 +175,9 @@ internal sealed class SettingsContent : UserControl, IDisposable
         var repair = new Button { Content = "Repair Amplifier on this PC…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 0, 12), IsEnabled = !owner.Preview };
         repair.Click += (_, _) => owner.OpenRepairGuide(); updates.Children.Add(repair);
         Text(updates, "Open the Windows Setup guide, then use Amplifier Setup under your usual Windows account and choose Repair. Your chats and settings are kept. This does not repair a remote computer.");
-        Text(updates, "Desktop app: " + owner.DesktopVersion + "\nDesktop app updates are installed through Amplifier Setup. No desktop update check has been made.");
         Text(updates, "The connected computer’s update channel and included tools remain in its web Settings.");
         owner.Changed += UpdateNoticeModes;owner.Changed += UpdateServices;owner.Changed += UpdateContext;
+        IsVisibleChanged += (_, _) => ObserveUpdates();
         LoadPreviews();UpdateServices();SetPresentation(null, true, WorkspaceSettingsSection.General);
     }
     internal void SetPresentation(Registration? selected, bool offline, WorkspaceSettingsSection? section)
@@ -173,7 +192,9 @@ internal sealed class SettingsContent : UserControl, IDisposable
         page.Content = section is { } selected ? sections[selected] : index;
         if (Offline && section is { } current)
             groups.SelectedItem = groups.Items.Cast<ComboBoxItem>().Single(item => (WorkspaceSettingsSection)item.Tag == current);
+        ObserveUpdates();
     }
+    private void ObserveUpdates() => owner.ObserveNativeUpdates(this, !closed && IsVisible && Section == WorkspaceSettingsSection.Updates);
     private void UpdateContext()
     {
         var selected = context is { } saved ? owner.Preferences.Services.FirstOrDefault(x => x.Id == saved.Id && x.Address == saved.Address && x.HostIdentity == saved.HostIdentity) : null;
@@ -181,12 +202,21 @@ internal sealed class SettingsContent : UserControl, IDisposable
             ? "Desktop preferences remain available. " + (selected == null ? "Choose a computer to open its settings." : "Settings on " + selected.Label + " are unavailable here. Use Start, Reconnect or Repair.")
             : "Desktop preferences stay on this PC. The connected computer has its own settings.";
         localStatus.Text = owner.LocalStatus;
+        appVersions.Text = "Desktop app: " + owner.DesktopVersion + "\nService: " + (owner.NativeMaintenance?.ApplicationVersion ?? "Not observed")
+            + (owner.NativeMaintenance is { } observed ? "\nUpdate channel: " + observed.Channel : "");
+        appUpdateStatus.Text = owner.NativeUpdateStatus;
+        var current = owner.NativeMaintenance?.CurrentStatus;
+        observedUpdateStatus.Text = current == null ? "" : "Current service status: " + current.Title + "\n" + current.Detail;
+        checkApp.IsEnabled = owner.CanCheckNative;
+        updateApp.Content = owner.NativeMaintenance?.NativeUpdate?.CanRestart == true ? "Reopen to finish" : "Update app";
+        updateApp.IsEnabled = owner.CanUpdateNative || owner.CanFinishNative;
         foreach (var (action, button) in serviceButtons) button.IsEnabled = owner.CanChangeLocal(action);
     }
     public void Dispose()
     {
         if (closed) return;
         closed = true; pairing?.Cancel();
+        owner.ObserveNativeUpdates(this, false);
         owner.Changed -= UpdateNoticeModes; owner.Changed -= UpdateServices; owner.Changed -= UpdateContext;
         foreach (var art in previews) art.Dispose();
     }

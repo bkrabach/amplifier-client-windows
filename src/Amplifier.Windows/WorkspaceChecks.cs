@@ -374,6 +374,8 @@ internal static class WorkspaceChecks
                 "Reconnecting a retained workspace reloaded its document or reissued private sign-in.");
             settingsWindow.Close();
             await ChatAdapterNative(owner, first, state);
+            owner = await RestartWorkspaceNative(owner, first, other, state, local);
+            await NativeUpdateWorkspace(owner, first, state, local);
         }
         catch (Exception error)
         {
@@ -420,12 +422,240 @@ internal static class WorkspaceChecks
                 syntheticLocalLifecycle = failure == null,
                 syntheticLocalEntryNavigation = failure == null,
                 warmChatWindowReuse = failure == null, nativeLaunchQueueDelegation = failure == null,
+                singleProcessRestartMetadata = failure == null, restartPreparationCancellation = failure == null,
+                syntheticNativeUpdateCorrelation = failure == null, nativeUpdatePrecommitRefusal = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
-                scope = "Real WebView2 and HTTP loopback pages; fake local owner and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account or managed service acceptance"
+                scope = "Real WebView2 and HTTP loopback pages; fake local owner, update helper and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account, managed service, native update COMMIT or two-process restart acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         Require(cleaned, "Private workspace profiles remain; preserve this failed cleanup result.");
+    }
+    private static async Task<ClientController> RestartWorkspaceNative(ClientController owner, Registration first,
+        Registration other, string state, SyntheticInstalledService local)
+    {
+        foreach (var window in Windows()) window.Close();
+        var serviceChanges = local.Changes;
+        var localBinding = owner.Preferences.LocalInstallation;
+        owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 1);
+        var firstWindow = Windows().Single(); await Ready(firstWindow);
+        await owner.SwitchComputer(firstWindow, other.Id); await Ready(firstWindow);
+        await owner.SwitchComputer(firstWindow, first.Id);
+        owner.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 2);
+        await Ready(Windows().Single(x => x != firstWindow));
+        var retained = Windows().SelectMany(x => x.RetainedViews).ToArray();
+        Require(retained.Length == 3 && retained.Select(x => x.ViewId).Distinct().Count() == 3,
+            "Independent windows or hidden views shared their restart identity.");
+        foreach (var view in retained)
+        {
+            var browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false)!;
+            Require(await browser.CoreWebView2.ExecuteScriptAsync("window.amplifierView.id") == JsonSerializer.Serialize(view.ViewId),
+                "Document-start metadata did not bind the retained view.");
+            await browser.CoreWebView2.ExecuteScriptAsync("""
+                window.restartCancels = 0;
+                window.amplifierViewLifecycle = {
+                  prepareRestart: async requestId => ({version:1,viewId:amplifierView.id,requestId,
+                    ready:!window.restartRefuse,...(window.restartRefuse ? {reason:'unsaved-editor'} : {})}),
+                  cancelRestart: () => { window.restartCancels++; }
+                };
+                """);
+        }
+        var hidden = retained.Single(x => x.Registration.Id == other.Id);
+        var hiddenBrowser = Descendant<WorkspaceBrowser>(hidden.Root, visibleOnly: false)!;
+        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.restartRefuse = true");
+        Require(!await owner.PrepareAppRestart(default) && Windows().All(x => x.IsEnabled)
+            && owner.Preferences.WorkspaceRestart == null && local.Changes == serviceChanges,
+            "A hidden refusal closed windows, saved readiness or affected the service.");
+        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.restartRefuse = false");
+        Require(await owner.PrepareAppRestart(default) && owner.AppRestartReady && Windows().All(x => !x.IsEnabled),
+            "All-view preparation did not preserve native input fencing through readiness.");
+        firstWindow.Close();
+        Require(Windows().Length == 2 && !await owner.PrepareQuit(() => true) && local.Changes == serviceChanges,
+            "Prepared restart entered normal Quit or allowed a window to close early.");
+        await owner.CancelAppRestart();
+        Require(Windows().All(x => x.IsEnabled) && owner.Preferences.WorkspaceRestart == null && !owner.AppRestartReady,
+            "Restart cancellation left native windows disabled or exit authorized.");
+        Require(await owner.PrepareAppRestart(default), "A new explicit preparation did not resume after cancellation.");
+        var targetWindow = Windows().Single(x => x != firstWindow);
+        var targetBrowser = await Ready(targetWindow);
+        owner.Activate(new(first.Id, "after-restart-cancel"));
+        await Until(() => Windows().All(x => x.IsEnabled) && !owner.AppRestartReady);
+        await UntilScript(targetBrowser, "window.selectedChat", "\"after-restart-cancel\"");
+        Require(Windows().Length == 2 && owner.Preferences.WorkspaceRestart == null && local.Changes == serviceChanges,
+            "New native intent failed to cancel restart, replayed it or changed service state.");
+        firstWindow.ToggleFullScreen();
+        Require(await owner.PrepareAppRestart(default), "A new explicit preparation did not resume after cancellation.");
+        var snapshot = owner.Preferences.WorkspaceRestart!;
+        owner.Dispose();
+        var restored = new ClientController(state, localService: local);
+        try
+        {
+            await restored.RestoreAppRestart();
+            Require(Windows().Length == 2 && restored.Preferences.WorkspaceRestart == null
+                && restored.Preferences.LocalInstallation == localBinding && local.Changes == serviceChanges,
+                "Native metadata restoration changed lifecycle state or replayed an action.");
+            foreach (var window in Windows()) await Ready(window);
+            var ids = Windows().SelectMany(x => x.RetainedViews).Select(x => x.ViewId).Order().ToArray();
+            Require(ids.SequenceEqual(snapshot.Windows.SelectMany(x => x.Views).Select(x => x.Id).Order()),
+                "Native recreation lost hidden or independent retained-view identities.");
+            Require(Windows().Select(x => x.RestartState().ActiveViewId).Order().SequenceEqual(snapshot.Windows.Select(x => x.ActiveViewId).Order()),
+                "Native recreation changed a window's selected computer view.");
+            Require(Windows().Count(x => x.RestartState().FullScreen) == 1,
+                "Native recreation discarded the window's fullscreen presentation.");
+            restored.OpenComputer(first.Id, newWindow: true); await Until(() => Windows().Length == 3);
+            Require(Windows().SelectMany(x => x.RetainedViews).Select(x => x.ViewId).Distinct().Count() == 4,
+                "An unrelated new window reused a recovered view ID.");
+            return restored;
+        }
+        catch { restored.Dispose(); throw; }
+    }
+    private static async Task NativeUpdateWorkspace(ClientController owner, Registration registration,
+        string state, SyntheticInstalledService local)
+    {
+        var windows = Windows();
+        var serviceChanges = local.Changes;
+        var entryCount = local.Entries;
+        var originalBinding = owner.Preferences.LocalInstallation!;
+        Require(local.State == "running" && originalBinding != null,
+            "Native update checks need the fixture's already running installed service.");
+        foreach (var window in windows) await Ready(window);
+        var retained = windows.SelectMany(x => x.RetainedViews).ToArray();
+        foreach (var view in retained)
+        {
+            WorkspaceBrowser? browser = null;
+            await Until(() => (browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false))?.CoreWebView2 != null);
+            await UntilScript(browser!, "Boolean(document.getElementById('workspace-check'))", "true");
+            await browser!.CoreWebView2.ExecuteScriptAsync("""
+                window.nativeUpdateDraft = 'kept'; window.nativeUpdateCancels = 0;
+                window.amplifierViewLifecycle = {
+                  prepareRestart: async requestId => ({version:1,viewId:amplifierView.id,requestId,
+                    ready:!window.nativeUpdateRefuse,...(window.nativeUpdateRefuse ? {reason:'unsaved-editor'} : {})}),
+                  cancelRestart: () => { window.nativeUpdateCancels++; }
+                };
+                """);
+        }
+        var commands = local.NativeCommands;
+        var checkedBeforeLaunch = 0;
+        local.BeforeNativeCommand = (binding, intent) => {
+            var saved = AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser);
+            Require(intent.IsValid && binding.NativeRequest == intent && saved.LocalInstallation?.NativeRequest == intent
+                && owner.Preferences.LocalInstallation?.NativeRequest == intent,
+                "The exact native command ID/action was not persisted before invoking the installed owner.");
+            checkedBeforeLaunch++;
+        };
+        await owner.CheckNativeStatus();
+        var observation = owner.NativeMaintenance;
+        Require(owner.CanCheckNative && owner.CanUpdateNative && !owner.CanFinishNative
+            && local.NativeCommands == commands && local.Changes == serviceChanges,
+            "Reading native update availability sent a command or inferred a ready helper.");
+        await owner.RunNativeCommand("updates.check");
+        var checkIntent = owner.Preferences.LocalInstallation!.NativeRequest!;
+        Require(checkIntent is { Action: "updates.check" } && checkIntent == local.LastNativeCommand
+            && local.NativeCommands == commands + 1 && checkedBeforeLaunch == 1
+            && ReferenceEquals(owner.NativeMaintenance, observation)
+            && owner.NativeUpdateMessage?.StartsWith("Check requested.", StringComparison.Ordinal) == true
+            && !owner.CanFinishNative,
+            "Accepted Check claimed completion, changed the observation, or lost the saved request.");
+        await owner.CheckNativeStatus();
+        Require(owner.Preferences.LocalInstallation!.NativeRequest == checkIntent
+            && owner.NativeMaintenance?.LastCheck == observation!.LastCheck,
+            "A passive unchanged observation manufactured completion of an accepted Check.");
+        await owner.RunNativeCommand("updates.install");
+        var installIntent = owner.Preferences.LocalInstallation!.NativeRequest!;
+        Require(installIntent is { Action: "updates.install" } && installIntent.Id != checkIntent.Id
+            && local.NativeCommands == commands + 2 && checkedBeforeLaunch == 2
+            && !owner.CanCheckNative && !owner.CanUpdateNative && !owner.CanFinishNative,
+            "Accepted Update was mistaken for completion or allowed another unobserved preparation.");
+        await owner.RunNativeCommand("updates.install");
+        await owner.RunNativeCommand("updates.check");
+        await owner.CheckNativeStatus();
+        Require(local.NativeCommands == commands + 2 && owner.Preferences.LocalInstallation!.NativeRequest == installIntent
+            && !owner.CanUpdateNative && !owner.CanFinishNative,
+            "Missing native projection replayed or restaged the saved Update.");
+
+        var operation = Guid.NewGuid().ToString("N");
+        var ready = new NativeUpdateRequest(installIntent.Id, operation, "native-ready", true,
+            new string('a', 64), "recommended", "Reopen to finish the app update.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready with { RequestId = Guid.NewGuid().ToString("N") } };
+        await owner.CheckNativeStatus();
+        Require(owner.Preferences.LocalInstallation!.NativeRequest == installIntent && !owner.CanFinishNative && !owner.CanUpdateNative,
+            "Another request's ready projection authorized finishing this Update.");
+        await owner.ReopenForNativeUpdate();
+        Require(local.NativeFinishes == 0, "A mismatched request launched the native finish helper.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready with {
+            Status = "preparing", ReadyToExit = false, RequestSha256 = null, Message = "Preparing the app." } };
+        await owner.CheckNativeStatus();
+        Require(owner.Preferences.LocalInstallation!.NativeRequest == null && !owner.CanUpdateNative && !owner.CanFinishNative
+            && AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser).LocalInstallation?.NativeRequest == null,
+            "A correlated preparation either retained the duplicate request fence or authorized early finish/restaging.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready };
+        await owner.CheckNativeStatus();
+        Require(owner.CanFinishNative && !owner.CanUpdateNative && owner.NativeMaintenance?.NativeUpdate == ready,
+            "The exact observed ready request did not permit the ordinary finish action.");
+
+        var refused = new SyntheticNativeFinish { RefuseReady = true };
+        local.NextNativeFinish = refused;
+        await owner.ReopenForNativeUpdate();
+        Require(refused.ReadyCalls == 1 && refused.Commits == 0 && refused.Disposed
+            && !owner.NativeUpdateBusy && !owner.AppRestartReady && owner.Preferences.WorkspaceRestart == null
+            && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled) && local.Changes == serviceChanges,
+            "A refused helper READY committed, stranded workspaces or changed the installed service.");
+
+        var waiting = new SyntheticNativeFinish { WaitForCancellation = true };
+        local.NextNativeFinish = waiting;
+        var target = windows.First(x => x.RegistrationId == registration.Id);
+        target.BringForward(); await Until(() => target.IsActive);
+        var targetBrowser = await Ready(target);
+        var reopening = owner.ReopenForNativeUpdate();
+        await waiting.Entered.Task;
+        Require(owner.NativeUpdateBusy && waiting.Commits == 0, "The blocked helper read was not retained as one attempt.");
+        owner.Activate(new(registration.Id, "after-native-update-cancel"));
+        await reopening;
+        await UntilScript(targetBrowser, "window.selectedChat", "\"after-native-update-cancel\"");
+        Require(waiting.Cancelled && waiting.Commits == 0 && waiting.Disposed && !owner.NativeUpdateBusy
+            && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled)
+            && owner.Preferences.WorkspaceRestart == null && local.Changes == serviceChanges,
+            "New explicit navigation did not cancel helper readiness or left the workspaces unusable.");
+
+        var hidden = retained.First(x => !windows.Any(window => window.RestartState().ActiveViewId == x.ViewId));
+        var hiddenBrowser = Descendant<WorkspaceBrowser>(hidden.Root, visibleOnly: false)!;
+        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.nativeUpdateRefuse = true");
+        var viewRefusal = new SyntheticNativeFinish();
+        local.NextNativeFinish = viewRefusal;
+        await owner.ReopenForNativeUpdate();
+        Require(viewRefusal.ReadyCalls == 1 && viewRefusal.Commits == 0 && viewRefusal.Disposed
+            && windows.All(x => x.IsEnabled) && !owner.AppRestartReady && owner.Preferences.WorkspaceRestart == null
+            && local.Changes == serviceChanges,
+            "A ready helper overrode a hidden document's refusal or changed the service.");
+        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.nativeUpdateRefuse = false");
+        foreach (var view in retained)
+        {
+            var browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false)!;
+            Require(await browser.CoreWebView2.ExecuteScriptAsync("window.nativeUpdateDraft") == "\"kept\"",
+                "Native update refusal/cancellation discarded a retained draft.");
+        }
+
+        // A later explicit command can lose its response. Its saved identity must
+        // still fence duplicate preparation even when the earlier request failed.
+        local.NativeState = local.NativeState with { NativeUpdate = ready with {
+            Status = "failed", ReadyToExit = false, RequestSha256 = null, Message = "The preparation failed." } };
+        await owner.CheckNativeStatus();
+        Require(owner.CanUpdateNative, "An observed terminal request prevented a new explicit Update.");
+        local.LoseNativeReply = true;
+        await owner.RunNativeCommand("updates.install");
+        var unknown = owner.Preferences.LocalInstallation!.NativeRequest!;
+        local.NativeState = local.NativeState with { NativeUpdate = null };
+        await owner.CheckNativeStatus();
+        await owner.RunNativeCommand("updates.install");
+        Require(unknown is { Action: "updates.install" } && unknown.Id != installIntent.Id
+            && owner.Preferences.LocalInstallation!.NativeRequest == unknown
+            && AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser).LocalInstallation?.NativeRequest == unknown
+            && local.NativeCommands == commands + 3 && checkedBeforeLaunch == 3
+            && !owner.CanUpdateNative && !owner.CanFinishNative && local.NativeFinishes == 3
+            && local.Changes == serviceChanges && local.Entries == entryCount
+            && (owner.Preferences.LocalInstallation with { NativeRequest = null }) == originalBinding,
+            "Unknown Update was replayed, lost its identity, changed installation authority or touched the service.");
+        local.BeforeNativeCommand = null;
     }
     private static async Task LocalEntryWorkspace(ClientController owner, SyntheticInstalledService local,
         Registration computer, Registration remote, string state, SyntheticEntryPage page)
@@ -659,6 +889,7 @@ internal static class WorkspaceChecks
     private sealed class SyntheticInstalledService : IInstalledLocalService
     {
         public int Observations, Changes, Entries;
+        public int NativeObservations, NativeCommands, NativeFinishes;
         public bool Available;
         public string Root = @"C:\Owned-fixture";
         public string Origin = "https://localhost:8443";
@@ -671,6 +902,13 @@ internal static class WorkspaceChecks
         public Uri? LastDestination;
         public TaskCompletionSource<Uri>? PendingEntry;
         public TaskCompletionSource? PendingChange;
+        public NativeMaintenance NativeState = new("recommended", "idle", "Ready.",
+            new("current", "You're up to date", "The observed components are ready."), 1234.25, "1.0.0",
+            new("1.0.0", "1.1.0", new string('b', 40), "update", true, "An app update is available."), null);
+        public NativeCommandIntent? LastNativeCommand;
+        public bool LoseNativeReply;
+        public Action<LocalInstallation, NativeCommandIntent>? BeforeNativeCommand;
+        public SyntheticNativeFinish? NextNativeFinish;
         public System.Collections.Generic.IReadOnlyList<InstalledService> Discover() => Available
             ? [new("AmplifierUnified-0123456789abcdef", Root, Root + @"\bin\amplifier-unified.exe")]
             : throw new InvalidOperationException("No automatic discovery is allowed in this fixture.");
@@ -698,6 +936,50 @@ internal static class WorkspaceChecks
             if (PendingEntry != null) return PendingEntry.Task;
             return Task.FromResult(new Uri(installation.Origin + "/login#ticket=" + new string('a', 43)));
         }
+        public Task<NativeMaintenance> Maintenance(LocalInstallation installation)
+        {
+            NativeObservations++;
+            if (installation.Root != Root || installation.Origin != Origin || State != "running")
+                throw new InvalidDataException("Synthetic native update observation is unavailable.");
+            return Task.FromResult(NativeState);
+        }
+        public Task<NativeCommandReceipt> NativeCommand(LocalInstallation installation, NativeCommandIntent intent)
+        {
+            if (installation.Root != Root || installation.Origin != Origin || !intent.IsValid || installation.NativeRequest != intent)
+                throw new InvalidDataException("Native update intent must be bound and saved before invocation.");
+            BeforeNativeCommand?.Invoke(installation, intent);
+            NativeCommands++; LastNativeCommand = intent;
+            if (LoseNativeReply) { LoseNativeReply = false; throw new IOException("Synthetic uncertain native command result."); }
+            return Task.FromResult(new NativeCommandReceipt(intent.Id, intent.Action, "accepted", true, false, "Request accepted."));
+        }
+        public Task<INativeUpdateFinish> FinishNative(LocalInstallation installation, NativeUpdateRequest request)
+        {
+            if (installation.Root != Root || installation.Origin != Origin || !request.CanRestart || NativeState.NativeUpdate != request)
+                throw new InvalidDataException("The native update preparation changed.");
+            var finish = NextNativeFinish ?? throw new InvalidOperationException("No synthetic helper was allocated.");
+            NextNativeFinish = null; NativeFinishes++;
+            return Task.FromResult<INativeUpdateFinish>(finish);
+        }
+    }
+    private sealed class SyntheticNativeFinish : INativeUpdateFinish
+    {
+        public bool RefuseReady, WaitForCancellation, Cancelled, Disposed;
+        public int ReadyCalls, Commits;
+        public TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task Ready(CancellationToken cancellation)
+        {
+            ReadyCalls++; Entered.TrySetResult();
+            if (RefuseReady) throw new InvalidDataException("Synthetic helper READY refusal.");
+            if (!WaitForCancellation) return;
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellation); }
+            catch (OperationCanceledException) { Cancelled = true; throw; }
+        }
+        public void Commit()
+        {
+            Commits++;
+            throw new InvalidOperationException("This fixture never authorizes COMMIT or application shutdown.");
+        }
+        public void Dispose() => Disposed = true;
     }
     private static async Task Serve(TcpListener listener, SyntheticEntryPage entry, CancellationToken stop)
     {

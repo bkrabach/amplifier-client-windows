@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -21,9 +22,99 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
 {
     private readonly List<WorkspaceWindow> windows = new();
     private readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new();
+    private WorkspaceRestartPreparation? restart;
+    private CancellationTokenSource? restartCancellation;
+    private Task? cancellingRestart;
+    private TaskCompletionSource<bool>? preparationEnded;
+    private CancellationTokenRegistration restartCancellationRegistration;
+    private bool preparingRestart;
+    private bool committingRestart;
+    private bool disposing;
+    internal bool Restarting => restart != null;
+    internal bool AllowClose => disposing || committingRestart;
+    internal void InvalidateRestart()
+    {
+        if (AllowClose) return;
+        restartCancellation?.Cancel();
+        if (restart != null && !preparingRestart) _ = CancelRestart();
+    }
+    internal void RecheckRestart()
+    {
+        if (restart != null && windows.SelectMany(x => x.RetainedViews).Any(x => !x.RegistrationCurrent)) InvalidateRestart();
+    }
+    internal async Task<bool> PrepareRestart(CancellationToken cancellation)
+    {
+        if (Restarting || disposing) return false;
+        var captured = windows.ToArray();
+        var views = captured.SelectMany(x => x.RetainedViews).ToArray();
+        var pending = new WorkspaceRestartPreparation(views);
+        restart = pending;
+        preparingRestart = true; cancellingRestart = null;
+        preparationEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        restartCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var token = restartCancellation.Token;
+        restartCancellationRegistration = token.Register(() => owner.DispatchRestartCancellation(() => {
+            if (restart == pending && !preparingRestart && !AllowClose) _ = CancelRestart();
+        }));
+        foreach (var window in captured) window.FreezeForRestart(true);
+        bool Current() => !token.IsCancellationRequested && captured.SequenceEqual(windows)
+            && views.SequenceEqual(captured.SelectMany(x => x.RetainedViews)) && views.All(x => x.RegistrationCurrent);
+        try
+        {
+            var ready = await pending.Prepare(Current, () => {
+                var snapshot = new WorkspaceRestartState(pending.RequestId, captured.Select(x => x.RestartState()).ToList());
+                if (!snapshot.Matches(owner.Preferences.Services)) throw new InvalidOperationException("The workspace changed while preparing to restart.");
+                owner.Preferences.WorkspaceRestart = snapshot;
+                owner.Save();
+            }, token);
+            if (ready && Current()) return true;
+        }
+        catch (Exception) { /* Failed preparation leaves all views and the service running. */ }
+        finally { preparingRestart = false; preparationEnded.TrySetResult(true); }
+        await CancelRestart();
+        return false;
+    }
+    internal bool ReadyToExit => restart is { StillReady: true } && restartCancellation?.IsCancellationRequested == false
+        && owner.Preferences.WorkspaceRestart is { } saved && saved.RequestId == restart.RequestId
+        && saved.Matches(owner.Preferences.Services);
+    internal bool CommitRestart()
+    {
+        if (!ReadyToExit) return false;
+        committingRestart = true;
+        return true;
+    }
+    internal Task CancelRestart() => cancellingRestart ??= CancelRestartCore();
+    private async Task CancelRestartCore()
+    {
+        if (restart is not { } pending) return;
+        restartCancellation?.Cancel();
+        if (preparationEnded is { } ended) await ended.Task;
+        await pending.Cancel();
+        if (owner.Preferences.WorkspaceRestart?.RequestId == pending.RequestId)
+        {
+            owner.Preferences.WorkspaceRestart = null;
+            // The live views are resumed even if a preference write is refused.
+            // An app-only exit remains closed; the in-memory state is not ready.
+            try { owner.Save(); } catch (Exception) { /* Keep the original durable file; this process cannot exit as ready. */ }
+        }
+        restart = null; restartCancellationRegistration.Dispose(); restartCancellation?.Dispose(); restartCancellation = null;
+        foreach (var window in windows) window.FreezeForRestart(false);
+    }
+    internal bool RestoreRestart()
+    {
+        if (owner.Preferences.WorkspaceRestart is not { } saved) return false;
+        // Consume metadata through the same atomic owner before ordinary activation.
+        // An obsolete registration must never inherit another origin's view storage.
+        var retained = saved.RetainedFor(owner.Preferences.Services);
+        owner.Preferences.WorkspaceRestart = null;
+        owner.Save();
+        foreach (var state in retained) Create(null, null, state.ChatWorkspace, state);
+        return true;
+    }
     public bool HasWindow(string registrationId) => windows.Any(x => x.HasWorkspace(registrationId));
     public bool Resume()
     {
+        if (Restarting) return true;
         var window = windows.LastOrDefault();
         if (window == null) return false;
         // Activation order already belongs to this list. Do not select a retained
@@ -43,6 +134,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     }
     public void Open(Registration registration, Uri? target = null, bool newWindow = false)
     {
+        if (Restarting) return;
         var origin = new Endpoint(registration.Address);
         if (target != null && WorkspacePolicy.Classify(origin, target) != WorkspaceNavigation.Inside)
             throw new InvalidOperationException("That destination belongs to a different computer.");
@@ -54,6 +146,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     }
     public void OpenChat(Registration registration, string id, bool newWindow = false)
     {
+        if (Restarting) return;
         var target = WorkspacePolicy.ChatDestination(registration, id);
         var key = WorkspacePolicy.SessionKey(registration);
         // A retained hidden computer is not the computer the person is using.
@@ -64,6 +157,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     }
     public void OpenSettings()
     {
+        if (Restarting) return;
         var window = windows.LastOrDefault();
         if (window == null)
         {
@@ -72,11 +166,12 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         }
         window.OpenSettings(); window.BringForward();
     }
-    private WorkspaceWindow Create(Registration? registration, Uri? destination, bool chatWorkspace)
+    private WorkspaceWindow Create(Registration? registration, Uri? destination, bool chatWorkspace, WorkspaceWindowState? restored = null)
     {
         var window = new WorkspaceWindow(owner, this, registration, destination, chatWorkspace);
+        if (restored != null) window.RestoreRestart(restored);
         windows.Add(window);
-        window.Activated += (_, _) => { windows.Remove(window); windows.Add(window); };
+        window.Activated += (_, _) => { if (!Restarting) { windows.Remove(window); windows.Add(window); } };
         window.Closed += (_, _) => windows.Remove(window);
         window.Show(); return window;
     }
@@ -84,7 +179,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     {
         foreach (var window in windows.Where(x => x.HasRegistration(id)).ToArray()) window.RemoveRegistration(id);
     }
-    public void Dispose() { foreach (var window in windows.ToArray()) window.Close(); windows.Clear(); environments.Clear(); }
+    public void Dispose() { disposing = true; foreach (var window in windows.ToArray()) window.Close(); windows.Clear(); environments.Clear(); restartCancellationRegistration.Dispose(); restartCancellation?.Dispose(); }
 }
 
 /// A window retains each visited computer's view, including its unsent draft and current page.
@@ -111,6 +206,36 @@ internal sealed class WorkspaceWindow : Window
     private readonly WorkspaceChrome chrome;
     private WorkspaceView? current;
     private bool closed;
+    internal IEnumerable<WorkspaceView> RetainedViews => views.Values;
+    internal void FreezeForRestart(bool frozen) => IsEnabled = !frozen;
+    internal WorkspaceWindowState RestartState()
+    {
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
+        return new(ChatWorkspace, current?.ViewId, views.Values.Select(x => x.RestartState()).ToList(),
+            bounds.Left, bounds.Top, bounds.Width, bounds.Height, chrome.RestoredWindowState == WindowState.Maximized,
+            settingsContext?.Id, offlineSettings ? settings?.Section ?? WorkspaceSettingsSection.General : null,
+            settingsContext == null ? null : WorkspacePolicy.SessionKey(settingsContext), chrome.FullScreen);
+    }
+    internal void RestoreRestart(WorkspaceWindowState saved)
+    {
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = Math.Min(saved.Width, Math.Max(MinWidth, SystemParameters.VirtualScreenWidth));
+        Height = Math.Min(saved.Height, Math.Max(MinHeight, SystemParameters.VirtualScreenHeight));
+        Left = Math.Clamp(saved.Left, SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenLeft + Math.Max(0, SystemParameters.VirtualScreenWidth - Width));
+        Top = Math.Clamp(saved.Top, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenTop + Math.Max(0, SystemParameters.VirtualScreenHeight - Height));
+        foreach (var state in saved.Views)
+        {
+            var registration = owner.Preferences.Services.Single(x => x.Id == state.RegistrationId);
+            var view = new WorkspaceView(owner, manager, this, registration, new Endpoint(registration.Address).Origin, state.Id);
+            view.Root.Visibility = Visibility.Collapsed;
+            views.Add(view.SessionKey, view); pages.Children.Add(view.Root);
+        }
+        if (saved.ActiveViewId is { } id) Present(views.Values.Single(x => x.ViewId == id).Registration);
+        settingsContext = owner.Preferences.Services.SingleOrDefault(x => x.Id == saved.SettingsRegistrationId);
+        if (saved.OfflineSettings is { } section) ShowOfflineSettings(section);
+        if (saved.Maximized) WindowState = WindowState.Maximized;
+        if (saved.FullScreen) chrome.ToggleFullScreen();
+    }
     internal Registration? Registration => current?.Registration ?? settingsContext;
     public string? RegistrationId => Registration?.Id;
     public string? SessionKey => Registration is { } selected ? WorkspacePolicy.SessionKey(selected) : null;
@@ -172,6 +297,7 @@ internal sealed class WorkspaceWindow : Window
         PreviewKeyDown += Shortcut;
         if (registration != null) Present(registration, destination);
         owner.Changed += RefreshComputers;
+        Closing += (_, e) => { if (manager.Restarting && !manager.AllowClose) e.Cancel = true; };
         Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; settings?.Dispose(); chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
     }
     private static void Item(ItemsControl parent, string name, Action action, string gesture = "")
@@ -304,7 +430,7 @@ internal sealed class WorkspaceWindow : Window
     }
     public void Present(Registration registration, Uri? destination = null)
     {
-        if (closed) return;
+        if (closed || manager.Restarting) return;
         var key = WorkspacePolicy.SessionKey(registration);
         if (!views.TryGetValue(key, out var view))
         {
@@ -332,6 +458,7 @@ internal sealed class WorkspaceWindow : Window
     }
     public void RemoveRegistration(string id)
     {
+        manager.InvalidateRestart();
         foreach (var pair in views.Where(x => x.Value.Registration.Id == id).ToArray())
         { pages.Children.Remove(pair.Value.Root); pair.Value.Dispose(); views.Remove(pair.Key); }
         if (views.Count == 0) { Close(); return; }
@@ -341,6 +468,7 @@ internal sealed class WorkspaceWindow : Window
     private void RefreshComputers()
     {
         if (closed) return;
+        manager.RecheckRestart();
         var selected = owner.Preferences.Services.FirstOrDefault(x => x.Id == RegistrationId);
         Title = (selected?.Label ?? Registration?.Label ?? "Settings") + " — Amplifier";
         if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
@@ -368,7 +496,7 @@ internal sealed class WorkspaceWindow : Window
     }
 }
 
-internal sealed class WorkspaceView : IDisposable
+internal sealed class WorkspaceView : IDisposable, IRestartView
 {
     private readonly ClientController owner;
     private readonly WorkspaceWindows manager;
@@ -404,15 +532,25 @@ internal sealed class WorkspaceView : IDisposable
     private double presentationZoom;
     private Size presentationSize;
     private string computerName;
+    private string? restartRequest;
+    private string? restartDocument;
+    private long restartNavigation;
+    private bool restartReady;
+    private TaskCompletionSource<bool>? restartReply;
+    public string ViewId { get; }
+    internal bool RegistrationCurrent => owner.Preferences.Services.Any(x => x.Id == Registration.Id && WorkspacePolicy.SessionKey(x) == SessionKey);
+    internal WorkspaceViewState RestartState() => new(ViewId, Registration.Id, SessionKey);
     public double Zoom => web.ZoomFactor;
     public Registration Registration { get; }
     public string SessionKey { get; }
     public Uri Destination { get; private set; }
     public Grid Root { get; } = new();
 
-    public WorkspaceView(ClientController owner, WorkspaceWindows manager, WorkspaceWindow window, Registration registration, Uri destination)
+    public WorkspaceView(ClientController owner, WorkspaceWindows manager, WorkspaceWindow window, Registration registration, Uri destination, string? viewId = null)
     {
         this.owner = owner; this.manager = manager; this.window = window; Registration = registration; computerName = registration.Label;
+        ViewId = viewId ?? Guid.NewGuid().ToString("N");
+        if (!ViewRestartReceipt.Identifier(ViewId)) throw new ArgumentException("Invalid retained view identity.");
         endpoint = new Endpoint(registration.Address); Destination = destination; SessionKey = WorkspacePolicy.SessionKey(registration);
         AutomationProperties.SetName(web, "Amplifier workspace on " + registration.Label);
         Root.Children.Add(web); notice.Children.Add(message); Root.Children.Add(notice);
@@ -432,6 +570,11 @@ internal sealed class WorkspaceView : IDisposable
             var core = web.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = true;
+            using (var source = typeof(WorkspaceView).Assembly.GetManifestResourceStream("Amplifier.Windows.WorkspaceRestart.js")
+                ?? throw new InvalidDataException("The workspace restart adapter is missing."))
+            using (var reader = new StreamReader(source))
+                await core.AddScriptToExecuteOnDocumentCreatedAsync($"({await reader.ReadToEndAsync()})({JsonSerializer.Serialize(endpoint.ToString())}, {JsonSerializer.Serialize(ViewId)});");
+            if (disposed) return;
             using (var source = typeof(WorkspaceView).Assembly.GetManifestResourceStream("Amplifier.Windows.WorkspaceChatLaunch.js")
                 ?? throw new InvalidDataException("The chat launch adapter is missing."))
             using (var reader = new StreamReader(source))
@@ -470,9 +613,10 @@ internal sealed class WorkspaceView : IDisposable
                     && WorkspacePolicy.Classify(endpoint, target) == WorkspaceNavigation.Inside
                     && !(enteringLocal && LocalBrowserEntry.IsEntryRoute(target)))
                     Destination = target;
+                if (restartRequest != null && !RestartDocumentCurrent) InvalidateViewRestart();
             };
             // CoreWebView2's event is top-level only. No frame message receivers or host objects.
-            core.WebMessageReceived += (_, e) => ReceivePresentation(e);
+            core.WebMessageReceived += (_, e) => { if (!ReceiveRestart(e)) ReceivePresentation(e); };
             core.DOMContentLoaded += async (_, _) => { documentReady = true; RefreshPresentation(); await BindChatDocument(); };
             core.NewWindowRequested += (_, e) =>
             {
@@ -541,10 +685,86 @@ internal sealed class WorkspaceView : IDisposable
     }
     private void BeginChatDocument()
     {
+        InvalidateViewRestart();
         // A new document cannot inherit an already handed-off warm activation.
         // A not-yet-delivered target may still cross the ordinary sign-in page.
         chatDocument = null;
         chatNavigation++;
+    }
+    private bool RestartDocumentCurrent => !disposed && documentReady && RegistrationCurrent && pendingEntry == null
+        && web.CoreWebView2 is { } core && Uri.TryCreate(core.Source, UriKind.Absolute, out var source)
+        && WorkspacePolicy.Classify(endpoint, source) == WorkspaceNavigation.Inside && source.AbsolutePath is "/" or "/login"
+        && !LocalBrowserEntry.HasTicket(source)
+        && restartNavigation == chatNavigation;
+    public bool RestartReady(string requestId) => restartReady && restartRequest == requestId && RestartDocumentCurrent;
+    private void InvalidateViewRestart()
+    {
+        if (restartRequest == null) return;
+        restartReady = false; restartReply?.TrySetResult(false); manager.InvalidateRestart();
+    }
+    public async Task<bool> PrepareRestart(string requestId, CancellationToken cancellation)
+    {
+        if (restartRequest != null || !ViewRestartReceipt.Identifier(requestId) || disposed || !documentReady
+            || !RegistrationCurrent || pendingEntry != null || pendingChat != null || web.CoreWebView2 is not { } core) return false;
+        restartRequest = requestId; restartNavigation = chatNavigation;
+        restartReply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        try
+        {
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            // Preparation is a local safe-point check, never a timer authorizing exit.
+            // An unavailable receiver refuses this attempt and returns the live views.
+            bounded.CancelAfter(TimeSpan.FromSeconds(30));
+            var identity = await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}} && ['/', '/login'].includes(location.pathname)
+                  ? window.__amplifierViewRestart?.document ?? null : null
+                """).WaitAsync(bounded.Token);
+            restartDocument = JsonSerializer.Deserialize<string>(identity);
+            if (!ViewRestartReceipt.Identifier(restartDocument) || !RestartDocumentCurrent) return false;
+            var admitted = await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}} && ['/', '/login'].includes(location.pathname)
+                  && window.__amplifierViewRestart?.prepare({{JsonSerializer.Serialize(restartDocument)}}, {{JsonSerializer.Serialize(requestId)}})
+                """).WaitAsync(bounded.Token);
+            if (admitted != "true") return false;
+            var ready = await restartReply.Task.WaitAsync(bounded.Token);
+            restartReady = ready && RestartDocumentCurrent;
+            return restartReady;
+        }
+        catch (Exception) { return false; }
+    }
+    public async Task CancelRestart(string requestId)
+    {
+        if (restartRequest != requestId) return;
+        var document = restartDocument;
+        restartRequest = null; restartDocument = null; restartReady = false;
+        restartReply?.TrySetResult(false); restartReply = null;
+        if (disposed || document == null || web.CoreWebView2 is not { } core) return;
+        var origin = JsonSerializer.Serialize(endpoint.ToString());
+        try
+        {
+            await core.ExecuteScriptAsync($$"""
+                window === window.top && location.origin === {{origin}} && ['/', '/login'].includes(location.pathname)
+                  && window.__amplifierViewRestart?.cancel({{JsonSerializer.Serialize(document)}}, {{JsonSerializer.Serialize(requestId)}})
+                """).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception) { /* Navigation already retired it; a failed renderer retains no native exit authority. */ }
+    }
+    private bool ReceiveRestart(CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        var json = args.WebMessageAsJson;
+        if (json.Length > 1024) return false;
+        try
+        {
+            using var parsed = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2 });
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object || !parsed.RootElement.TryGetProperty("type", out var type)
+                || type.GetString() != "amplifier-view-restart") return false;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
+        if (restartRequest == null || restartDocument == null || !RestartDocumentCurrent
+            || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source) || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside
+            || web.CoreWebView2?.Source != args.Source) return true;
+        if (ViewRestartReceipt.Read(json, ViewId, restartDocument, restartRequest) is { } ready) restartReply?.TrySetResult(ready);
+        return true;
     }
     private async Task BindChatDocument()
     {
@@ -698,6 +918,7 @@ internal sealed class WorkspaceView : IDisposable
     private void ShowNotice(string text, string? action = null, Action? clicked = null, bool unavailable = true)
     {
         if (disposed) return;
+        InvalidateViewRestart();
         documentReady = false; SuspendPresentation();
         message.Text = text;
         while (notice.Children.Count > 1) notice.Children.RemoveAt(1);
@@ -714,5 +935,5 @@ internal sealed class WorkspaceView : IDisposable
         web.Visibility = Visibility.Hidden; notice.Visibility = Visibility.Visible;
         if (unavailable) { FailureMessage = text; RecoveryLabel = action; recovery = clicked; window.Unavailable(this); }
     }
-    public void Dispose() { pendingChat = null; chatDocument = null; chatRevision++; disposed = true; pendingEntry = null; web.Dispose(); }
+    public void Dispose() { InvalidateViewRestart(); pendingChat = null; chatDocument = null; chatRevision++; disposed = true; pendingEntry = null; web.Dispose(); }
 }

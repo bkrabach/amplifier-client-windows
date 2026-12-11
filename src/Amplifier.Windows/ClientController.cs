@@ -40,6 +40,28 @@ internal sealed class ClientController : IDisposable
     private readonly WorkspaceWindows workspaces;
     private readonly IInstalledLocalService localService;
     private bool localBusy;
+    private bool nativeBusy, nativeReading;
+    private readonly HashSet<object> nativeObservers = new();
+    private CancellationTokenSource? nativeObservation, nativeRestart;
+    internal NativeMaintenance? NativeMaintenance { get; private set; }
+    internal string? NativeUpdateMessage { get; private set; }
+    internal bool NativeUpdateBusy => nativeBusy;
+    private bool UnobservedNativeRequest => Preferences.LocalInstallation?.NativeRequest is { Action: "updates.install" } intent
+        && NativeMaintenance?.NativeUpdate?.RequestId != intent.Id;
+    internal bool CanCheckNative => !Preview && !disposed && !nativeBusy && !nativeReading && !localBusy
+        && !workspaces.Restarting && Preferences.LocalInstallation != null && !UnobservedNativeRequest;
+    internal bool CanUpdateNative => CanCheckNative && NativeMaintenance?.NativeApplication?.UpdateAvailable == true
+        && (NativeMaintenance.NativeUpdate == null || NativeMaintenance.NativeUpdate.Status is "installed" or "failed" or "cancelled" or "rejected" or "unavailable");
+    internal bool CanFinishNative => CanCheckNative && NativeMaintenance?.CanFinishNative == true;
+    internal string NativeUpdateStatus => NativeUpdateMessage
+        ?? (UnobservedNativeRequest ? "The previous app update has not confirmed its result. Its saved request is being checked; it will not be sent again."
+            : Preferences.LocalInstallation == null ? "Connect this PC's installed Amplifier service to check app updates."
+            : NativeMaintenance?.NativeApplication?.Status == "current" && NativeMaintenance.NativeUpdate?.Status is not ("preparing" or "ready" or "native-ready" or "unknown")
+                ? NativeMaintenance.NativeApplication.Detail
+            : NativeMaintenance?.NativeUpdate is { CanRestart: true } prepared && NativeMaintenance.Channel != prepared.Channel
+                ? "An app update was prepared for " + prepared.Channel + ". Choose that update channel to finish it. Your current app is unchanged."
+            : NativeMaintenance?.NativeUpdate?.Message ?? NativeMaintenance?.NativeApplication?.Detail
+            ?? "No app update check has been made here.");
     private bool quitting;
     private Task<bool>? localStartup;
     public string? LocalServiceMessage { get; private set; }
@@ -49,7 +71,7 @@ internal sealed class ClientController : IDisposable
     internal string LocalStatus => Preferences.LocalInstallation == null ? "No Amplifier installation is connected on this PC."
         : localBusy ? "Checking Amplifier on this PC…" : LocalServiceMessage
         ?? (LocalObservation is { } observed ? "Amplifier on this PC is " + (observed.Ready ? "running" : observed.State) + "." : "Check the service on this PC.");
-    internal bool CanChangeLocal(string action) => !Preview && !localBusy && Preferences.LocalInstallation != null
+    internal bool CanChangeLocal(string action) => !Preview && !localBusy && !nativeBusy && !workspaces.Restarting && Preferences.LocalInstallation != null
         && LocalObservation?.Allows(action) == true;
     internal string LocalTrayStatus => Preferences.LocalInstallation == null ? "This PC · Not connected"
         : localBusy ? "This PC · Checking service…"
@@ -80,7 +102,8 @@ internal sealed class ClientController : IDisposable
             (Preferences.Services.SingleOrDefault(x => x.Id == local.RegistrationId) is not { } computer
                 || new Endpoint(computer.Address) != new Endpoint(local.Origin)
                 || local.PendingAction is not (null or "start" or "stop" or "restart")
-                || local.LastUnconfirmedAction is not (null or "start" or "stop" or "restart")))
+                || local.LastUnconfirmedAction is not (null or "start" or "stop" or "restart")
+                || local.NativeRequest is { IsValid: false }))
             throw new InvalidDataException("The saved local installation does not match its computer registration.");
         credentials = new CredentialStore(Path.Combine(directory, "credentials"));
         Outbox = new Outbox(Path.Combine(directory, "outbox.json"));
@@ -111,8 +134,9 @@ internal sealed class ClientController : IDisposable
     }
     public void Save() => AtomicFile.Write(preferencePath, Preferences);
     public void PreferencesChanged() { Save();Refresh(); }
-    public void OpenSettings()
+    public async void OpenSettings()
     {
+        if (workspaces.Restarting || nativeRestart != null) await CancelAppRestart();
         workspaces.OpenSettings();
         _ = CheckLocalStatus();
     }
@@ -130,6 +154,13 @@ internal sealed class ClientController : IDisposable
     }
     public async void Activate(WorkspaceActivation activation)
     {
+        // A new explicit destination supersedes app restart, never becomes a
+        // saved replay. Passive background observation does not cancel it.
+        if (workspaces.Restarting || nativeRestart != null)
+        {
+            if (activation.Background) return;
+            await CancelAppRestart();
+        }
         if (activation.Background) { await CheckLocalStatus(); return; }
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
         try
@@ -145,6 +176,8 @@ internal sealed class ClientController : IDisposable
     }
     internal async Task ActivateNative(ClientActivation activation)
     {
+        if ((workspaces.Restarting || nativeBusy) && activation.InstallationKey != null)
+            throw new InvalidOperationException("Amplifier is preparing to restart its windows. Try again when it has reopened.");
         if (activation.InstallationKey is not { } key) { Activate(activation.Workspace); return; }
         await RegisterInstalled(key);
         if (activation.Workspace.Background) Activate(activation.Workspace);
@@ -158,9 +191,136 @@ internal sealed class ClientController : IDisposable
         catch (Exception error) { LocalObservation = null; LocalServiceMessage = error.Message; }
         finally { localBusy = false; Refresh(); }
     }
+    internal void ObserveNativeUpdates(object viewer, bool visible)
+    {
+        if (visible && !Preview && !disposed) nativeObservers.Add(viewer);
+        else nativeObservers.Remove(viewer);
+        if (nativeObservers.Count == 0) { nativeObservation?.Cancel(); nativeObservation = null; return; }
+        if (nativeObservation != null) return;
+        nativeObservation = new CancellationTokenSource();
+        _ = ObserveNativeUpdates(nativeObservation);
+    }
+    private async Task ObserveNativeUpdates(CancellationTokenSource observation)
+    {
+        try
+        {
+            while (!observation.IsCancellationRequested)
+            {
+                await CheckNativeStatus();
+                await Task.Delay(TimeSpan.FromSeconds(3), observation.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { observation.Dispose(); }
+    }
+    internal async Task CheckNativeStatus()
+    {
+        if (Preview || disposed || nativeBusy || nativeReading || localBusy || workspaces.Restarting
+            || Preferences.LocalInstallation is not { } binding) return;
+        nativeReading = true;
+        try
+        {
+            var current = await localService.Maintenance(binding);
+            if (disposed || !ReferenceEquals(Preferences.LocalInstallation, binding)) return;
+            NativeMaintenance = current;
+            // The host's exact projection takes over correlation. This does not
+            // turn acceptance or a current status into proof of check completion.
+            if (binding.NativeRequest is { Action: "updates.install" } intent && current.NativeUpdate?.RequestId == intent.Id)
+                LocalBinding(binding with { NativeRequest = null });
+            NativeUpdateMessage = null;
+        }
+        catch (Exception)
+        {
+            if (!disposed && ReferenceEquals(Preferences.LocalInstallation, binding))
+            {
+                NativeMaintenance = null;
+                NativeUpdateMessage = "App update status is unavailable. Check this PC's service or use Repair; it has not been started or stopped.";
+            }
+        }
+        finally { nativeReading = false; if (!disposed) Refresh(); }
+    }
+    internal async Task RunNativeCommand(string action)
+    {
+        if (action is not ("updates.check" or "updates.install")) throw new ArgumentException("Unsupported app update action.");
+        if (!(action == "updates.check" ? CanCheckNative : CanUpdateNative)
+            || Preferences.LocalInstallation is not { } binding) return;
+        nativeBusy = true; NativeUpdateMessage = action == "updates.check" ? "Requesting an app update check…" : "Requesting the app update…"; Refresh();
+        LocalInstallation? pending = null;
+        var saved = false;
+        try
+        {
+            var intent = new NativeCommandIntent(Guid.NewGuid().ToString("N"), action);
+            pending = binding with { NativeRequest = intent };
+            LocalBinding(pending); // A failed save cannot launch a command.
+            saved = true;
+            var receipt = await localService.NativeCommand(pending, intent);
+            if (disposed || !ReferenceEquals(Preferences.LocalInstallation, pending)) return;
+            if (receipt.Accepted == false) LocalBinding(pending with { NativeRequest = null });
+            NativeUpdateMessage = receipt.Status == "accepted"
+                ? action == "updates.check" ? "Check requested. The current observed status is shown below." : "Update requested. Waiting for the installed service's result."
+                : receipt.Message;
+        }
+        catch (ServiceCommandNotStarted)
+        {
+            if (pending != null && ReferenceEquals(Preferences.LocalInstallation, pending))
+            {
+                try { LocalBinding(binding); }
+                catch (Exception)
+                { NativeUpdateMessage = "The app update command did not start, but its saved request could not be cleared. Use Repair if its status remains unavailable."; return; }
+            }
+            NativeUpdateMessage = "The app update command did not start. Check this PC's service, then try again.";
+        }
+        catch (Exception)
+        {
+            NativeUpdateMessage = saved ? "The app update request has not confirmed its result. Its saved request is kept; nothing will be sent again automatically."
+                : "The app update request could not be saved. No update command was sent.";
+        }
+        finally { nativeBusy = false; if (!disposed) Refresh(); }
+    }
+    internal async Task ReopenForNativeUpdate()
+    {
+        if (!CanFinishNative || Preferences.LocalInstallation is not { } binding
+            || NativeMaintenance?.NativeUpdate is not { CanRestart: true } request) return;
+        nativeBusy = true;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        nativeRestart = cancellation;
+        INativeUpdateFinish? finish = null;
+        var committed = false;
+        NativeUpdateMessage = "Preparing to reopen the app. Your service and its work will keep running."; Refresh();
+        try
+        {
+            finish = await localService.FinishNative(binding, request);
+            await finish.Ready(cancellation.Token);
+            if (!ReferenceEquals(Preferences.LocalInstallation, binding) || cancellation.IsCancellationRequested)
+                throw new InvalidOperationException("The local installation changed before reopening.");
+            if (!await PrepareAppRestart(cancellation.Token))
+                throw new InvalidOperationException("Save unfinished edits or finish signing in before reopening the app.");
+            // No await or message loop between final readiness, COMMIT and exit.
+            // Once pipe emission begins, even uncertain delivery must exit now:
+            // a committed helper must never wait for a later unrelated quit.
+            if (cancellation.IsCancellationRequested || !ReferenceEquals(Preferences.LocalInstallation, binding)
+                || !AppRestartReady || !workspaces.CommitRestart())
+                throw new InvalidOperationException("A workspace changed before reopening. Your windows remain open.");
+            committed = true;
+            try { finish.Commit(); }
+            catch (Exception) { /* Keep the checkpoint; uncertain COMMIT never resumes normal app use. */ }
+            Application.Current.Shutdown();
+        }
+        catch (Exception) when (!committed)
+        {
+            NativeUpdateMessage = "The app could not safely reopen. Save unfinished edits or finish signing in, then choose Reopen to finish. Your service is unchanged.";
+        }
+        finally
+        {
+            if (!committed) await CancelAppRestart();
+            finish?.Dispose();
+            nativeRestart = null; nativeBusy = false;
+            if (!disposed && !committed) Refresh();
+        }
+    }
     internal async Task<Registration> RegisterInstalled(string key)
     {
-        if (Preview || localBusy) throw new InvalidOperationException("Amplifier is still checking its local installation. Try opening it when setup finishes.");
+        if (Preview || localBusy || nativeBusy) throw new InvalidOperationException("Amplifier is still checking its local installation. Try opening it when setup finishes.");
         localBusy = true;
         try
         {
@@ -252,7 +412,7 @@ internal sealed class ClientController : IDisposable
     public void Prefer(Registration registration) { Preferences.PreferredId = registration.Id; PreferencesChanged(); }
     public async Task UseThisPC()
     {
-        if (Preview || localBusy) return;
+        if (Preview || localBusy || nativeBusy) return;
         if (Preferences.LocalInstallation is { } saved) { OpenComputer(saved.RegistrationId); return; }
         localBusy = true;
         try
@@ -296,7 +456,7 @@ internal sealed class ClientController : IDisposable
     }
     internal async Task<bool> RunLocalAction(string action, Func<bool> confirm)
     {
-        if (Preview || localBusy || Preferences.LocalInstallation is not { } binding) return false;
+        if (Preview || localBusy || nativeBusy || workspaces.Restarting || Preferences.LocalInstallation is not { } binding) return false;
         if (action is not ("start" or "stop" or "restart")) throw new ArgumentException("Unsupported service action.");
         localBusy = true; Refresh();
         try
@@ -320,6 +480,7 @@ internal sealed class ClientController : IDisposable
     }
     internal async Task<bool> EnsureLocalRunning()
     {
+        if (workspaces.Restarting || nativeBusy) return false;
         if (Preferences.LocalInstallation is not { } binding) return true;
         if (localBusy) return false;
         localBusy = true;
@@ -337,7 +498,7 @@ internal sealed class ClientController : IDisposable
     }
     internal async Task<bool> PrepareQuit(Func<bool> confirm)
     {
-        if (quitting || localBusy) return false;
+        if (quitting || localBusy || nativeBusy || workspaces.Restarting) return false;
         if (Preferences.LocalInstallation is not { } binding) return true;
         quitting = true; localBusy = true;
         try
@@ -368,6 +529,33 @@ internal sealed class ClientController : IDisposable
                 "Quit Amplifier", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
                 Application.Current.Shutdown();
         }
+    }
+    internal Task<bool> PrepareAppRestart(CancellationToken cancellation)
+    {
+        if (disposed || quitting || localBusy) return Task.FromResult(false);
+        return workspaces.PrepareRestart(cancellation);
+    }
+    internal Task CancelAppRestart()
+    {
+        nativeRestart?.Cancel();
+        return workspaces.CancelRestart();
+    }
+    internal void DispatchRestartCancellation(Action cancel) => _ = Application.Current.Dispatcher.InvokeAsync(cancel);
+    internal bool AppRestartReady => !disposed && workspaces.ReadyToExit;
+    internal async Task<bool> RestoreAppRestart()
+    {
+        if (Preferences.WorkspaceRestart is { } saved && Preferences.LocalInstallation is { } local
+            && saved.RetainedFor(Preferences.Services).Any(x => x.Views.Any(view => view.RegistrationId == local.RegistrationId)))
+            await CheckLocalStatus(); // Observe the existing owner; never EnsureLocalRunning.
+        return workspaces.RestoreRestart();
+    }
+    internal bool ExitForAppRestart()
+    {
+        if (disposed || !workspaces.CommitRestart()) return false;
+        // Ordinary native teardown only. In particular, never enter PrepareQuit:
+        // the installed host and its active work are independent of this restart.
+        Application.Current.Shutdown();
+        return true;
     }
     public void Dismiss(NoticeRow row)
     {
@@ -428,7 +616,7 @@ internal sealed class ClientController : IDisposable
     public void Forget(Registration registration)
     {
         if (Preview) return;
-        if (registration.Id == Preferences.LocalInstallation?.RegistrationId && localBusy)
+        if (registration.Id == Preferences.LocalInstallation?.RegistrationId && (localBusy || nativeBusy))
             throw new InvalidOperationException("Wait for the local service operation to finish before forgetting this computer.");
         if (services.GetValueOrDefault(registration.Id)?.Sending == true) throw new InvalidOperationException("Wait for current message delivery before forgetting this service.");
         var localNote = registration.Id == Preferences.LocalInstallation?.RegistrationId ? " Its service will keep running independently." : "";
@@ -436,7 +624,8 @@ internal sealed class ClientController : IDisposable
         workspaces.CloseRegistration(registration.Id);
         credentials.Remove(registration.Id);
         Preferences.Services.RemoveAll(x => x.Id == registration.Id);
-        if (Preferences.LocalInstallation?.RegistrationId == registration.Id) Preferences.LocalInstallation = null;
+        if (Preferences.LocalInstallation?.RegistrationId == registration.Id)
+        { Preferences.LocalInstallation = null; NativeMaintenance = null; NativeUpdateMessage = null; }
         if (Preferences.PreferredId == registration.Id) Preferences.PreferredId = Preferences.Services.FirstOrDefault()?.Id;
         Save();if (services.Remove(registration.Id, out var old)) old.Dispose();Refresh();
     }
@@ -534,7 +723,8 @@ internal sealed class ClientController : IDisposable
     }
     public void Dispose()
     {
-        disposed = true;foreach (var runtime in services.Values) runtime.Dispose();services.Clear();
+        disposed = true;nativeObservation?.Cancel();nativeRestart?.Cancel();nativeObservers.Clear();
+        foreach (var runtime in services.Values) runtime.Dispose();services.Clear();
         tray.Visible = false;tray.ContextMenuStrip?.Dispose();tray.Dispose();tempo.Dispose();workspaces.Dispose();
     }
 }
