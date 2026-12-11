@@ -114,8 +114,7 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         using var staged = Parse(raw);
         var stage = staged.RootElement; var request = stage.GetProperty("request");
         var selected = stage.GetProperty("desktopSelection"); var host = stage.GetProperty("nativeState");
-        var recipe = request.GetProperty("delivery").GetProperty("recipe");
-        var target = recipe.GetProperty("native");
+        var target = NativeTarget(request);
         if (Hash(raw) != plan.RequestSha256 || stage.GetProperty("schemaVersion").GetInt32() != 1
             || Text(stage, "phase") != "ready" || stage.GetProperty("exitCode").GetInt32() != 0
             || Text(request, "action") != "install" || !request.GetProperty("nativeOnly").GetBoolean()
@@ -129,6 +128,14 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
             || Text(selected, "entrypoint") != "Amplifier.exe") throw Refused();
         // The installed helper remains the authority for the full inventory,
         // stage ownership, host PID/birth, task, health and replacement transaction.
+    }
+
+    private static JsonElement NativeTarget(JsonElement request)
+    {
+        var delivery = request.GetProperty("delivery");
+        return delivery.TryGetProperty("recipe", out var recipe)
+            ? recipe.GetProperty("native")
+            : request.GetProperty("nativeInstallerReceipt").GetProperty("desktop");
     }
 
     public IReadOnlyList<InstalledService> Discover() => throw Refused();
@@ -309,6 +316,31 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         Reject(Encoding.UTF8.GetBytes("{\"schemaVersion\":1," + json[1..]));
         var node = JsonNode.Parse(json)!.AsObject(); node["unknown"] = true; Reject(Encoding.UTF8.GetBytes(node.ToJsonString()));
         node.Remove("unknown"); node.Remove("scope"); Reject(Encoding.UTF8.GetBytes(node.ToJsonString()));
+        var target = new { source = plan.TargetSource, manifestSha256 = plan.TargetManifestSha256 };
+        foreach (var request in new[] {
+            JsonSerializer.SerializeToUtf8Bytes(new { delivery = new { recipe = new { native = target } } }),
+            JsonSerializer.SerializeToUtf8Bytes(new { delivery = new { url = "https://example.test/host.zip" },
+                nativeInstallerReceipt = new { desktop = target } }) })
+        {
+            using var document = Parse(request);
+            var selected = NativeTarget(document.RootElement);
+            if (Text(selected, "source") != plan.TargetSource
+                || Text(selected, "manifestSha256") != plan.TargetManifestSha256) throw Refused();
+        }
+        var complete = new JsonObject { ["delivery"] = new JsonObject(),
+            ["nativeInstallerReceipt"] = new JsonObject { ["desktop"] = JsonSerializer.SerializeToNode(target) } };
+        foreach (var recipe in new JsonNode?[] { null, new JsonObject(), new JsonObject { ["native"] = null } })
+        {
+            var invalid = complete.DeepClone().AsObject();
+            invalid["delivery"]!["recipe"] = recipe;
+            RejectTarget(invalid); // A present but invalid recipe must not fall back to a receipt.
+        }
+        foreach (var missing in new[] { "delivery", "nativeInstallerReceipt" })
+        {
+            var invalid = complete.DeepClone().AsObject(); invalid.Remove(missing); RejectTarget(invalid);
+        }
+        var noDesktop = complete.DeepClone().AsObject();
+        noDesktop["nativeInstallerReceipt"]!.AsObject().Remove("desktop"); RejectTarget(noDesktop);
         var offer = new NativeUpdateRequest(plan.Operation, plan.Operation, "native-ready", true,
             plan.RequestSha256, plan.Channel, "Explicit local stage.");
         foreach (var phase in new[] { "idle", "current", "check-failed", "offline", "waiting", "checking" })
@@ -334,6 +366,17 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
             try { ReadPlan(invalid, sid); }
             catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException) { return; }
             throw new InvalidDataException("An invalid installed-check input was accepted.");
+        }
+        void RejectTarget(JsonObject invalid)
+        {
+            try
+            {
+                using var document = Parse(Encoding.UTF8.GetBytes(invalid.ToJsonString()));
+                var selected = NativeTarget(document.RootElement);
+                _ = Text(selected, "source"); _ = Text(selected, "manifestSha256");
+            }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException) { return; }
+            throw new InvalidDataException("An invalid installed-check native target was accepted.");
         }
     }
 }
