@@ -462,6 +462,7 @@ internal static class WorkspaceChecks
         }
         var hidden = retained.Single(x => x.Registration.Id == other.Id);
         var hiddenBrowser = Descendant<WorkspaceBrowser>(hidden.Root, visibleOnly: false)!;
+        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('workspace-check-recovery:' + amplifierView.id, 'kept')");
         await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.restartRefuse = true");
         Require(!await owner.PrepareAppRestart(default) && Windows().All(x => x.IsEnabled)
             && owner.Preferences.WorkspaceRestart == null && local.Changes == serviceChanges,
@@ -514,18 +515,28 @@ internal static class WorkspaceChecks
     {
         var windows = Windows();
         var serviceChanges = local.Changes;
-        var entryCount = local.Entries;
         var originalBinding = owner.Preferences.LocalInstallation!;
         Require(local.State == "running" && originalBinding != null,
             "Native update checks need the fixture's already running installed service.");
         foreach (var window in windows) await Ready(window);
+        var entryCount = local.Entries;
         var retained = windows.SelectMany(x => x.RetainedViews).ToArray();
-        foreach (var view in retained)
+        var metadata = windows.Select(x => x.RestartState()).ToArray();
+        bool SameMetadata(WorkspaceWindowState[] current) => current.Length == metadata.Length
+            && metadata.All(before => current.Any(after => after.ActiveViewId == before.ActiveViewId
+                && after.Views.SequenceEqual(before.Views)));
+        var hidden = retained.Single(x => !metadata.Any(window => window.ActiveViewId == x.ViewId));
+        var hiddenWindow = windows.Single(x => x.RetainedViews.Contains(hidden));
+        var hiddenBrowser = Descendant<WorkspaceBrowser>(hidden.Root, visibleOnly: false)!;
+        Require(hidden.Dormant && hiddenBrowser.CoreWebView2 == null,
+            "Restoring a hidden view opened a document before the person selected it.");
+        static async Task InstallRestartReceiver(WorkspaceView view)
         {
-            WorkspaceBrowser? browser = null;
-            await Until(() => (browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false))?.CoreWebView2 != null);
-            await UntilScript(browser!, "Boolean(document.getElementById('workspace-check'))", "true");
-            await browser!.CoreWebView2.ExecuteScriptAsync("""
+            var browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false)!;
+            await UntilScript(browser, "Boolean(document.getElementById('workspace-check'))", "true");
+            Require(await browser.CoreWebView2.ExecuteScriptAsync("window.amplifierView.id") == JsonSerializer.Serialize(view.ViewId),
+                "A restored document lost its browser-recovery view identity.");
+            await browser.CoreWebView2.ExecuteScriptAsync("""
                 window.nativeUpdateDraft = 'kept'; window.nativeUpdateCancels = 0;
                 window.amplifierViewLifecycle = {
                   prepareRestart: async requestId => ({version:1,viewId:amplifierView.id,requestId,
@@ -533,6 +544,34 @@ internal static class WorkspaceChecks
                   cancelRestart: () => { window.nativeUpdateCancels++; }
                 };
                 """);
+        }
+        var activeWithoutReceiver = retained.First(x => windows.Any(window => window.IsCurrent(x)));
+        foreach (var view in retained.Where(x => x != hidden && x != activeWithoutReceiver))
+            await InstallRestartReceiver(view);
+        var activeBrowser = Descendant<WorkspaceBrowser>(activeWithoutReceiver.Root, visibleOnly: false)!;
+        Require(await activeBrowser.CoreWebView2.ExecuteScriptAsync("typeof window.amplifierViewLifecycle") == "\"undefined\"",
+            "The missing active receiver check already had a lifecycle owner.");
+        Require(!await owner.PrepareAppRestart(default) && !owner.AppRestartReady
+            && owner.Preferences.WorkspaceRestart == null && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled)
+            && hidden.Dormant && hiddenBrowser.CoreWebView2 == null
+            && SameMetadata(windows.Select(x => x.RestartState()).ToArray())
+            && local.Changes == serviceChanges && local.Entries == entryCount,
+            "A missing active receiver authorized exit or changed restored workspaces or the service.");
+        await InstallRestartReceiver(activeWithoutReceiver);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            Require(await owner.PrepareAppRestart(default) && owner.AppRestartReady && windows.All(x => !x.IsEnabled)
+                && owner.Preferences.WorkspaceRestart is { } snapshot && SameMetadata(snapshot.Windows.ToArray())
+                && hidden.Dormant && hiddenBrowser.CoreWebView2 == null
+                && local.Changes == serviceChanges && local.Entries == entryCount,
+                "Repeated restart preparation required visiting a dormant computer or changed its recovery metadata.");
+            await owner.CancelAppRestart();
+            Require(!owner.AppRestartReady && owner.Preferences.WorkspaceRestart == null
+                && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled)
+                && SameMetadata(windows.Select(x => x.RestartState()).ToArray())
+                && hidden.Dormant && hiddenBrowser.CoreWebView2 == null
+                && local.Changes == serviceChanges && local.Entries == entryCount,
+                "Restart cancellation activated a dormant computer or lost retained workspace metadata.");
         }
         var commands = local.NativeCommands;
         var checkedBeforeLaunch = 0;
@@ -617,9 +656,27 @@ internal static class WorkspaceChecks
             && owner.Preferences.WorkspaceRestart == null && local.Changes == serviceChanges,
             "New explicit navigation did not cancel helper readiness or left the workspaces unusable.");
 
-        var hidden = retained.First(x => !windows.Any(window => window.RestartState().ActiveViewId == x.ViewId));
-        var hiddenBrowser = Descendant<WorkspaceBrowser>(hidden.Root, visibleOnly: false)!;
-        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.nativeUpdateRefuse = true");
+        // Only this separate live-hidden case visits the restored computer.
+        // Once initialization starts it must never inherit dormant readiness.
+        var previousComputer = hiddenWindow.RegistrationId!;
+        var dormantRequest = Guid.NewGuid().ToString("N");
+        Require(await hidden.PrepareRestart(dormantRequest, default) && hidden.RestartReady(dormantRequest),
+            "The still-unvisited view lost its dormant preparation boundary.");
+        await owner.SwitchComputer(hiddenWindow, hidden.Registration.Id);
+        Require(!hidden.Dormant && !hidden.RestartReady(dormantRequest),
+            "Initialization inherited readiness from a dormant view.");
+        await hidden.CancelRestart(dormantRequest);
+        Require(ReferenceEquals(await Ready(hiddenWindow), hiddenBrowser),
+            "Selecting a restored computer replaced its retained view.");
+        var hiddenCore = hiddenBrowser.CoreWebView2!;
+        Require(await hiddenCore.ExecuteScriptAsync("localStorage.getItem('workspace-check-recovery:' + amplifierView.id)") == "\"kept\"",
+            "Repeated unopened-view preparation lost browser-owned recovery storage.");
+        await InstallRestartReceiver(hidden);
+        await owner.SwitchComputer(hiddenWindow, previousComputer); await Ready(hiddenWindow);
+        Require(!hidden.Dormant && SameMetadata(windows.Select(x => x.RestartState()).ToArray())
+            && local.Changes == serviceChanges && local.Entries == entryCount,
+            "Returning to the active computer changed hidden-view identity or lifecycle state.");
+        await hiddenCore.ExecuteScriptAsync("window.nativeUpdateRefuse = true");
         var viewRefusal = new SyntheticNativeFinish();
         local.NextNativeFinish = viewRefusal;
         await owner.ReopenForNativeUpdate();
@@ -627,7 +684,7 @@ internal static class WorkspaceChecks
             && windows.All(x => x.IsEnabled) && !owner.AppRestartReady && owner.Preferences.WorkspaceRestart == null
             && local.Changes == serviceChanges,
             "A ready helper overrode a hidden document's refusal or changed the service.");
-        await hiddenBrowser.CoreWebView2.ExecuteScriptAsync("window.nativeUpdateRefuse = false");
+        await hiddenCore.ExecuteScriptAsync("window.nativeUpdateRefuse = false");
         foreach (var view in retained)
         {
             var browser = Descendant<WorkspaceBrowser>(view.Root, visibleOnly: false)!;

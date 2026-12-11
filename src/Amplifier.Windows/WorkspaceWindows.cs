@@ -507,6 +507,7 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 18, Margin = new Thickness(0, 0, 0, 18) };
     private bool disposed;
     private bool initialized;
+    private readonly bool restored;
     private bool documentReady;
     internal string? FailureMessage { get; private set; }
     internal string? RecoveryLabel { get; private set; }
@@ -539,6 +540,8 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     private TaskCompletionSource<bool>? restartReply;
     public string ViewId { get; }
     internal bool RegistrationCurrent => owner.Preferences.Services.Any(x => x.Id == Registration.Id && WorkspacePolicy.SessionKey(x) == SessionKey);
+    internal bool Dormant => restored && !disposed && !initialized && !window.IsCurrent(this) && RegistrationCurrent
+        && web.CoreWebView2 == null && !enteringLocal && pendingEntry == null && pendingChat == null;
     internal WorkspaceViewState RestartState() => new(ViewId, Registration.Id, SessionKey);
     public double Zoom => web.ZoomFactor;
     public Registration Registration { get; }
@@ -549,14 +552,25 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     public WorkspaceView(ClientController owner, WorkspaceWindows manager, WorkspaceWindow window, Registration registration, Uri destination, string? viewId = null)
     {
         this.owner = owner; this.manager = manager; this.window = window; Registration = registration; computerName = registration.Label;
+        restored = viewId != null;
         ViewId = viewId ?? Guid.NewGuid().ToString("N");
         if (!ViewRestartReceipt.Identifier(ViewId)) throw new ArgumentException("Invalid retained view identity.");
         endpoint = new Endpoint(registration.Address); Destination = destination; SessionKey = WorkspacePolicy.SessionKey(registration);
         AutomationProperties.SetName(web, "Amplifier workspace on " + registration.Label);
         Root.Children.Add(web); notice.Children.Add(message); Root.Children.Add(notice);
-        Root.Loaded += async (_, _) => { if (!initialized) { initialized = true; await Initialize(); } };
+        Root.Loaded += async (_, _) => await InitializePresented();
+        Root.IsVisibleChanged += async (_, _) => await InitializePresented();
         web.ZoomFactorChanged += (_, _) => RefreshPresentation();
         web.SizeChanged += (_, _) => RefreshPresentation();
+    }
+    private async Task InitializePresented()
+    {
+        if (disposed || initialized || !Root.IsVisible || !window.IsCurrent(this)) return;
+        // Restored hidden views retain only their identity and browser-owned
+        // recovery. Do not open a document or acquire an entry until selected.
+        InvalidateViewRestart();
+        initialized = true;
+        await Initialize();
     }
     private async Task Initialize()
     {
@@ -696,7 +710,8 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
         && WorkspacePolicy.Classify(endpoint, source) == WorkspaceNavigation.Inside && source.AbsolutePath is "/" or "/login"
         && !LocalBrowserEntry.HasTicket(source)
         && restartNavigation == chatNavigation;
-    public bool RestartReady(string requestId) => restartReady && restartRequest == requestId && RestartDocumentCurrent;
+    public bool RestartReady(string requestId) => restartReady && restartRequest == requestId
+        && RegistrationCurrent && (Dormant || RestartDocumentCurrent);
     private void InvalidateViewRestart()
     {
         if (restartRequest == null) return;
@@ -704,8 +719,17 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     }
     public async Task<bool> PrepareRestart(string requestId, CancellationToken cancellation)
     {
-        if (restartRequest != null || !ViewRestartReceipt.Identifier(requestId) || disposed || !documentReady
-            || !RegistrationCurrent || pendingEntry != null || pendingChat != null || web.CoreWebView2 is not { } core) return false;
+        if (restartRequest != null || !ViewRestartReceipt.Identifier(requestId) || disposed || cancellation.IsCancellationRequested
+            || !RegistrationCurrent || pendingEntry != null || pendingChat != null) return false;
+        if (Dormant)
+        {
+            // No document has opened since restoration, so no new local edits
+            // need flushing. Preserve the same opaque ID for web recovery.
+            restartRequest = requestId;
+            restartReady = true;
+            return true;
+        }
+        if (!documentReady || web.CoreWebView2 is not { } core) return false;
         restartRequest = requestId; restartNavigation = chatNavigation;
         restartReply = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var origin = JsonSerializer.Serialize(endpoint.ToString());
