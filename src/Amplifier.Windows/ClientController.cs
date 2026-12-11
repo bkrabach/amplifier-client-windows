@@ -49,7 +49,7 @@ internal sealed class ClientController : IDisposable
     internal bool NativeUpdateBusy => nativeBusy;
     private bool UnobservedNativeRequest => Preferences.LocalInstallation?.NativeRequest is { Action: "updates.install" } intent
         && NativeMaintenance?.NativeUpdate?.RequestId != intent.Id;
-    internal bool CanCheckNative => !Preview && !disposed && !nativeBusy && !nativeReading && !localBusy
+    internal bool CanCheckNative => !Preview && !disposed && !nativeBusy && !localBusy
         && !workspaces.Restarting && Preferences.LocalInstallation != null && !UnobservedNativeRequest;
     internal bool CanUpdateNative => CanCheckNative && NativeMaintenance?.CanInstall == true
         && NativeOperationSettled(NativeMaintenance);

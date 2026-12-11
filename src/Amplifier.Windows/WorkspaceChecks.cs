@@ -436,6 +436,7 @@ internal static class WorkspaceChecks
                 warmChatWindowReuse = failure == null, nativeLaunchQueueDelegation = failure == null,
                 singleProcessRestartMetadata = failure == null, restartPreparationCancellation = failure == null,
                 syntheticNativeUpdateCorrelation = failure == null, nativeUpdatePrecommitRefusal = failure == null,
+                syntheticNativeReadCommandAdmission = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and HTTP loopback pages; fake local owner, update helper and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account, managed service, native update COMMIT or two-process restart acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
@@ -599,7 +600,50 @@ internal static class WorkspaceChecks
         Require(owner.CanCheckNative && owner.CanUpdateNative && !owner.CanFinishNative
             && local.NativeCommands == commands && local.Changes == serviceChanges,
             "Reading native update availability sent a command or inferred a ready helper.");
-        await owner.RunNativeCommand("updates.check");
+        async Task CommandDuringObservation(string action)
+        {
+            var before = local.NativeCommands;
+            var reads = local.NativeObservations;
+            var current = owner.NativeMaintenance!;
+            var read = new TaskCompletionSource<NativeMaintenance>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingMaintenance = read; local.PendingNativeReply = reply;
+            var observing = owner.CheckNativeStatus();
+            Task command = Task.CompletedTask;
+            try
+            {
+                Require(!observing.IsCompleted && owner.CanCheckNative && owner.CanUpdateNative,
+                    "A passive read disabled an otherwise available explicit native command.");
+                await owner.CheckNativeStatus();
+                Require(local.NativeObservations == reads + 1, "A passive read spawned a second observer.");
+                command = owner.RunNativeCommand(action);
+                var intent = owner.Preferences.LocalInstallation!.NativeRequest;
+                var saved = AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser);
+                Require(!command.IsCompleted && owner.NativeUpdateBusy && intent?.Action == action
+                    && saved.LocalInstallation?.NativeRequest == intent && local.NativeCommands == before,
+                    "An explicit command was dropped or sent before its saved intent and shared read completed.");
+                await owner.RunNativeCommand("updates.check");
+                await owner.RunNativeCommand("updates.install");
+                Require(local.NativeCommands == before && local.NativeObservations == reads + 2,
+                    "A busy native command admitted another command or observation.");
+                local.PendingMaintenance = null;
+                read.SetResult(current with { LastCheck = current.LastCheck + 1 });
+                await observing;
+                Require(ReferenceEquals(owner.NativeMaintenance, current)
+                    && owner.Preferences.LocalInstallation!.NativeRequest == intent && owner.NativeUpdateBusy,
+                    "A stale passive result replaced the explicit command's state or saved intent.");
+                reply.SetResult(); await command;
+                Require(local.NativeCommands == before + 1 && local.LastNativeCommand == intent,
+                    "The shared read did not lead to exactly one command with its original intent.");
+            }
+            finally
+            {
+                local.PendingMaintenance = null; local.PendingNativeReply = null;
+                read.TrySetResult(current); reply.TrySetResult();
+                await Task.WhenAll(observing, command);
+            }
+        }
+        await CommandDuringObservation("updates.check");
         var checkIntent = owner.Preferences.LocalInstallation!.NativeRequest!;
         Require(checkIntent is { Action: "updates.check" } && checkIntent == local.LastNativeCommand
             && local.NativeCommands == commands + 1 && checkedBeforeLaunch == 1
@@ -611,7 +655,7 @@ internal static class WorkspaceChecks
         Require(owner.Preferences.LocalInstallation!.NativeRequest == checkIntent
             && owner.NativeMaintenance?.LastCheck == observation!.LastCheck,
             "A passive unchanged observation manufactured completion of an accepted Check.");
-        await owner.RunNativeCommand("updates.install");
+        await CommandDuringObservation("updates.install");
         var installIntent = owner.Preferences.LocalInstallation!.NativeRequest!;
         Require(installIntent is { Action: "updates.install" } && installIntent.Id != checkIntent.Id
             && local.NativeCommands == commands + 2 && checkedBeforeLaunch == 2
@@ -662,16 +706,66 @@ internal static class WorkspaceChecks
         Require(local.NativeFinishes == 1 && refused.ReadyCalls == 1 && owner.CanFinishNative,
             "A later observation retried the refused automatic finish instead of offering explicit recovery.");
 
+        foreach (var changed in new[] {
+            ready with { RequestId = Guid.NewGuid().ToString("N") },
+            ready with { Operation = Guid.NewGuid().ToString("N") },
+            ready with { RequestSha256 = new string('b', 64) } })
+        {
+            await owner.CheckNativeStatus();
+            var read = new TaskCompletionSource<NativeMaintenance>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingMaintenance = read;
+            var unexpected = new SyntheticNativeFinish { RefuseReady = true };
+            local.NextNativeFinish = unexpected;
+            var observing = owner.CheckNativeStatus();
+            var reopeningChanged = owner.ReopenForNativeUpdate();
+            try
+            {
+                Require(!observing.IsCompleted && !reopeningChanged.IsCompleted && owner.NativeUpdateBusy,
+                    "Explicit Reopen did not await the existing observation.");
+                local.PendingMaintenance = null;
+                read.SetResult(local.NativeState with { NativeUpdate = changed });
+                await Task.WhenAll(observing, reopeningChanged);
+                Require(local.NativeFinishes == 1 && unexpected.ReadyCalls == 0 && unexpected.Commits == 0
+                    && !owner.NativeUpdateBusy && windows.All(x => x.IsEnabled),
+                    "Changed readiness launched a helper or left the native command busy.");
+            }
+            finally
+            {
+                local.PendingMaintenance = null; read.TrySetResult(local.NativeState with { NativeUpdate = changed });
+                await Task.WhenAll(observing, reopeningChanged);
+                local.NextNativeFinish = null;
+            }
+        }
+        await owner.CheckNativeStatus();
+
         var waiting = new SyntheticNativeFinish { WaitForCancellation = true };
         local.NextNativeFinish = waiting;
         var target = windows.First(x => x.RegistrationId == registration.Id);
         target.BringForward(); await Until(() => target.IsActive);
         var targetBrowser = await Ready(target);
+        var finishRead = new TaskCompletionSource<NativeMaintenance>(TaskCreationOptions.RunContinuationsAsynchronously);
+        local.PendingMaintenance = finishRead;
+        var finishingObservation = owner.CheckNativeStatus();
         var reopening = owner.ReopenForNativeUpdate();
-        await waiting.Entered.Task;
-        Require(owner.NativeUpdateBusy && waiting.Commits == 0, "The blocked helper read was not retained as one attempt.");
-        owner.Activate(new(registration.Id, "after-native-update-cancel"));
-        await reopening;
+        try
+        {
+            Require(!finishingObservation.IsCompleted && !reopening.IsCompleted && owner.NativeUpdateBusy,
+                "Explicit Reopen was dropped during a passive observation.");
+            await owner.ReopenForNativeUpdate();
+            Require(local.NativeFinishes == 1, "A held read launched a helper or admitted a second Reopen.");
+            local.PendingMaintenance = null; finishRead.SetResult(local.NativeState);
+            await finishingObservation; await waiting.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Require(owner.NativeUpdateBusy && local.NativeFinishes == 2 && waiting.ReadyCalls == 1 && waiting.Commits == 0,
+                "The shared read did not enter exactly one blocked helper attempt.");
+            owner.Activate(new(registration.Id, "after-native-update-cancel"));
+            await reopening;
+        }
+        finally
+        {
+            local.PendingMaintenance = null; finishRead.TrySetResult(local.NativeState);
+            await owner.CancelAppRestart();
+            await Task.WhenAll(finishingObservation, reopening);
+        }
         await UntilScript(targetBrowser, "window.selectedChat", "\"after-native-update-cancel\"");
         Require(waiting.Cancelled && waiting.Commits == 0 && waiting.Disposed && !owner.NativeUpdateBusy
             && windows.SequenceEqual(Windows()) && windows.All(x => x.IsEnabled)
@@ -1099,6 +1193,8 @@ internal static class WorkspaceChecks
         public Uri? LastDestination;
         public TaskCompletionSource<Uri>? PendingEntry;
         public TaskCompletionSource? PendingChange;
+        public TaskCompletionSource<NativeMaintenance>? PendingMaintenance;
+        public TaskCompletionSource? PendingNativeReply;
         public NativeMaintenance NativeState = new("recommended", "idle", "Ready.",
             new("current", "You're up to date", "The observed components are ready."), 1234.25, "1.0.0",
             new("1.0.0", "1.1.0", new string('b', 40), "update", true, "An app update is available."), null, CanInstall: true);
@@ -1139,24 +1235,27 @@ internal static class WorkspaceChecks
             if (LoseMaintenanceReply) { LoseMaintenanceReply = false; throw new IOException("Synthetic unavailable native maintenance status."); }
             if (installation.Root != Root || installation.Origin != Origin || State != "running")
                 throw new InvalidDataException("Synthetic native update observation is unavailable.");
-            return Task.FromResult(NativeState);
+            return PendingMaintenance?.Task ?? Task.FromResult(NativeState);
         }
-        public Task<NativeCommandReceipt> NativeCommand(LocalInstallation installation, NativeCommandIntent intent)
+        public async Task<NativeCommandReceipt> NativeCommand(LocalInstallation installation, NativeCommandIntent intent)
         {
             if (installation.Root != Root || installation.Origin != Origin || !intent.IsValid || installation.NativeRequest != intent)
                 throw new InvalidDataException("Native update intent must be bound and saved before invocation.");
+            await Maintenance(installation);
             BeforeNativeCommand?.Invoke(installation, intent);
             NativeCommands++; LastNativeCommand = intent;
+            if (PendingNativeReply != null) await PendingNativeReply.Task;
             if (LoseNativeReply) { LoseNativeReply = false; throw new IOException("Synthetic uncertain native command result."); }
-            return Task.FromResult(new NativeCommandReceipt(intent.Id, intent.Action, "accepted", true, false, "Request accepted."));
+            return new NativeCommandReceipt(intent.Id, intent.Action, "accepted", true, false, "Request accepted.");
         }
-        public Task<INativeUpdateFinish> FinishNative(LocalInstallation installation, NativeUpdateRequest request)
+        public async Task<INativeUpdateFinish> FinishNative(LocalInstallation installation, NativeUpdateRequest request)
         {
-            if (installation.Root != Root || installation.Origin != Origin || !request.CanRestart || NativeState.NativeUpdate != request)
+            var current = await Maintenance(installation);
+            if (installation.Root != Root || installation.Origin != Origin || !request.CanRestart || current.NativeUpdate != request)
                 throw new InvalidDataException("The native update preparation changed.");
             var finish = NextNativeFinish ?? throw new InvalidOperationException("No synthetic helper was allocated.");
             NextNativeFinish = null; NativeFinishes++;
-            return Task.FromResult<INativeUpdateFinish>(finish);
+            return finish;
         }
     }
     private sealed class SyntheticNativeFinish : INativeUpdateFinish
