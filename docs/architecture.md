@@ -292,7 +292,8 @@ opens the maintained Windows Setup guide, explicitly for this PC.
 For app updates, the installed stable command reads authenticated `service status
 --json` for the exact saved data folder. Its current maintenance projection supplies
 the service version, channel, native version comparison and native-operation state.
-One coalesced reader observes while Updates & repair is visible; repeated rendering
+One coalesced reader observes while Updates & repair is visible or an accepted
+Update app action is awaiting its result; repeated rendering
 does no filesystem work, setup inventory or network update check. A slow original
 read stays owned until exit rather than spawning overlapping status children.
 Neither a saved version nor command acceptance means an update check completed.
@@ -308,7 +309,14 @@ catalog, recipe resolver, command ledger or automatic resubmission.
 Changing the selected channel does not invalidate an original outcome or hide the
 rest of Settings. A prepared update can finish only on its captured channel.
 
-Reopen to finish revalidates the exact ready operation and launches the installed
+The accepted Update app action keeps its exact installation and request in memory
+until the existing reader observes its result. Its matching ready result continues
+once through the same reopen path, even if the person leaves Settings. No continuation
+is saved or restored at startup. An unavailable observation, changed installation,
+terminal preparation result or failed/cancelled reopen ends that continuation;
+it never repeats an issued command. Reopen to finish remains the explicit recovery
+action for an already prepared update after a refusal, cancellation or earlier app
+process. Both paths revalidate the exact ready operation and launch the installed
 `update --finish-native` helper with this app's PID and Windows creation identity.
 The running image must be the installed `bin/desktop/Amplifier.exe`. The helper owns
 original-stage validation, the parent process handle, replacement, verification and
