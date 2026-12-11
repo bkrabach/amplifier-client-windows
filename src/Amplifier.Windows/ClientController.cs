@@ -51,18 +51,16 @@ internal sealed class ClientController : IDisposable
         && NativeMaintenance?.NativeUpdate?.RequestId != intent.Id;
     internal bool CanCheckNative => !Preview && !disposed && !nativeBusy && !nativeReading && !localBusy
         && !workspaces.Restarting && Preferences.LocalInstallation != null && !UnobservedNativeRequest;
-    internal bool CanUpdateNative => CanCheckNative && NativeMaintenance?.NativeApplication?.UpdateAvailable == true
-        && (NativeMaintenance.NativeUpdate == null || NativeMaintenance.NativeUpdate.Status is "installed" or "failed" or "cancelled" or "rejected" or "unavailable");
+    internal bool CanUpdateNative => CanCheckNative && NativeMaintenance?.CanInstall == true
+        && (NativeMaintenance.NativeUpdate == null || NativeMaintenance.NativeUpdate.Status is "current" or "installed" or "failed" or "cancelled" or "rejected" or "unavailable");
     internal bool CanFinishNative => CanCheckNative && NativeMaintenance?.CanFinishNative == true;
     internal string NativeUpdateStatus => NativeUpdateMessage
         ?? (UnobservedNativeRequest ? "The previous app update has not confirmed its result. Its saved request is being checked; it will not be sent again."
             : Preferences.LocalInstallation == null ? "Connect this PC's installed Amplifier service to check app updates."
-            : NativeMaintenance?.NativeApplication?.Status == "current" && NativeMaintenance.NativeUpdate?.Status is not ("preparing" or "ready" or "native-ready" or "unknown")
-                ? NativeMaintenance.NativeApplication.Detail
             : NativeMaintenance?.NativeUpdate is { CanRestart: true } prepared && NativeMaintenance.Channel != prepared.Channel
                 ? "An app update was prepared for " + prepared.Channel + ". Choose that update channel to finish it. Your current app is unchanged."
-            : NativeMaintenance?.NativeUpdate?.Message ?? NativeMaintenance?.NativeApplication?.Detail
-            ?? "No app update check has been made here.");
+            : NativeMaintenance?.CurrentStatus is { } current ? current.Title + "\n" + current.Detail
+            : "No update check has been made here.");
     private bool quitting;
     private Task<bool>? localStartup;
     public string? LocalServiceMessage { get; private set; }
@@ -145,6 +143,9 @@ internal sealed class ClientController : IDisposable
         && Preferences.Services.Any(x => x.Id == captured.Id && x.Address == captured.Address && x.HostIdentity == captured.HostIdentity)
         && (Preferences.LocalInstallation?.RegistrationId != captured.Id
             || !localBusy && LocalObservation?.Ready == true);
+    internal bool HasLocalMaintenance(Registration captured) => Preferences.LocalInstallation is { } binding
+        && binding.RegistrationId == captured.Id && new Endpoint(captured.Address) == new Endpoint(binding.Origin)
+        && CanOpenHostSettings(captured);
     internal void OpenRepairGuide() => Open(new Uri("https://github.com/microsoft/amplifier-unified/blob/main/docs/INSTALL.md#windows"));
     public void Open(Uri url)
     {
@@ -253,14 +254,17 @@ internal sealed class ClientController : IDisposable
         finally { nativeReading = false; if (!disposed) Refresh(); }
         if (nativeUpdateToFinish is not { NativeRequest: { } acceptedIntent } captured) return;
         if (Preferences.LocalInstallation is not { } selected
-            || selected with { NativeRequest = acceptedIntent } != captured || NativeMaintenance == null)
+            || selected with { NativeRequest = acceptedIntent } != captured)
         {
             nativeUpdateToFinish = null;
             UpdateNativeObservation();
             return;
         }
+        // A service restart can temporarily lose a read of this same Update.
+        // Keep only the accepted intent; never resubmit its command.
+        if (NativeMaintenance == null) return;
         if (NativeMaintenance.NativeUpdate is not { } request || request.RequestId != acceptedIntent.Id) return;
-        if (request.Status == "preparing") return;
+        if (request.Status is "waiting-for-service" or "preparing") return;
         // Consume this process's explicit Update intent once. A failed or
         // cancelled reopen remains an explicit recovery, never a timer retry.
         nativeUpdateToFinish = null;
@@ -284,9 +288,19 @@ internal sealed class ClientController : IDisposable
             var receipt = await localService.NativeCommand(pending, intent);
             if (disposed || !ReferenceEquals(Preferences.LocalInstallation, pending)) return;
             if (receipt.Accepted == false) LocalBinding(pending with { NativeRequest = null });
-            if (action == "updates.install" && receipt.Accepted == true) nativeUpdateToFinish = pending;
+            if (action == "updates.install" && receipt.Accepted == true)
+            {
+                if (NativeMaintenance?.NativeApplication != null) nativeUpdateToFinish = pending;
+                else
+                {
+                    // A service-only installation has no desktop finish to
+                    // correlate. Acceptance ends this command, not the update.
+                    LocalBinding(pending with { NativeRequest = null });
+                    NativeMaintenance = null;
+                }
+            }
             NativeUpdateMessage = receipt.Status == "accepted"
-                ? action == "updates.check" ? "Check requested. The current observed status is shown below." : "Preparing the update. Amplifier will reopen when it is ready."
+                ? action == "updates.check" ? "Check requested. The current observed status is shown below." : "Updating this installation. Amplifier will reopen if its desktop app changes."
                 : receipt.Message;
         }
         catch (ServiceCommandNotStarted)

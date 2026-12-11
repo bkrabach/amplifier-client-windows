@@ -336,6 +336,9 @@ internal sealed class WorkspaceWindow : Window
     }
     internal WindowRect? TitleArea(WorkspaceView view) => chrome.UsableTitleArea(view.Root, view.Zoom);
     internal bool IsCurrent(WorkspaceView view) => !closed && current == view;
+    internal bool HasLocalMaintenance(WorkspaceView view) => IsCurrent(view) && !offlineSettings
+        && mountedSettings?.Group == WorkspaceSettingsSection.Updates && ShowingLocalSettings
+        && owner.HasLocalMaintenance(view.Registration);
     internal void AcceptPresentation(WorkspaceView view, WindowPresentationMessage layout, bool overlay)
     {
         if (!IsCurrent(view) || offlineSettings) return;
@@ -343,6 +346,7 @@ internal sealed class WorkspaceWindow : Window
         if (!layout.CurrentViewport) return;
         mountedSettings = layout.Settings;
         ShowMountedSettings();
+        view.RefreshPresentation();
     }
     internal void AwaitPresentation(WorkspaceView view) { if (IsCurrent(view)) chrome.AwaitLayout(); }
     internal void ResetPresentation(WorkspaceView view)
@@ -887,13 +891,14 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
             || WorkspacePolicy.Classify(endpoint, source) != WorkspaceNavigation.Inside || web.ActualWidth <= 0 || web.ActualHeight <= 0) return;
         titleArea = window.TitleArea(this);
         var rect = titleArea is { } area ? new { x = area.X, y = area.Y, width = area.Width, height = area.Height } : null;
-        var shape = JsonSerializer.Serialize(new { origin = endpoint.ToString(), visible = rect != null, rect, scale = Zoom,
+        var localMaintenance = window.HasLocalMaintenance(this);
+        var shape = JsonSerializer.Serialize(new { origin = endpoint.ToString(), visible = rect != null, rect, scale = Zoom, localMaintenance,
             computerName = computerName.Length <= 160 ? computerName : computerName[..160], width = web.ActualWidth / Zoom, height = web.ActualHeight / Zoom });
         if (shape == lastPresentation) return;
         lastPresentation = shape; var currentRevision = ++revision;
         presentationZoom = Zoom; presentationSize = new(web.ActualWidth, web.ActualHeight);
-        var state = JsonSerializer.Serialize(new { version = 2, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
-            scale = Zoom, computerName = computerName.Length <= 160 ? computerName : computerName[..160] });
+        var state = JsonSerializer.Serialize(new { version = 3, revision = currentRevision, origin = endpoint.ToString(), visible = rect != null, rect,
+            scale = Zoom, computerName = computerName.Length <= 160 ? computerName : computerName[..160], localMaintenance });
         var origin = JsonSerializer.Serialize(endpoint.ToString());
         updatingPresentation = true;
         try
@@ -902,7 +907,7 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                 (() => {
                   if (window !== window.top || location.origin !== {{origin}}) return;
                   const state = Object.freeze({{state}});
-                  window.amplifierWindow = Object.freeze({version: 2, getState: () => state,
+                  window.amplifierWindow = Object.freeze({version: 3, getState: () => state,
                     postMessage: message => window.chrome.webview.postMessage(message)});
                   window.dispatchEvent(new Event('amplifier-window-changed'));
                 })();
@@ -937,7 +942,7 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException) { }
         }
-        var value = WindowPresentation.Read(json, revision, web.ActualWidth / Zoom, web.ActualHeight / Zoom, titleArea, version: 2);
+        var value = WindowPresentation.Read(json, revision, web.ActualWidth / Zoom, web.ActualHeight / Zoom, titleArea, version: 3);
         if (value == null) { SuspendPresentation(); return; }
         if (value.Type == "computers") window.ShowComputers(value.Anchor);
         else window.AcceptPresentation(this, value, titleArea != null);

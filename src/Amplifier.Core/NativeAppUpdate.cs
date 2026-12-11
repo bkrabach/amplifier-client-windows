@@ -52,7 +52,7 @@ public sealed record NativeUpdateRequest(string RequestId, string? Operation, st
     bool ReadyToExit, string? RequestSha256, string? Channel, string Message)
 {
     public bool CanRestart => Status == "native-ready" && ReadyToExit
-        && NativeUpdateJson.Hex(RequestId, 32) && NativeUpdateJson.Hex(Operation, 32)
+        && RequestId.Length is > 0 and <= 200 && NativeUpdateJson.Hex(Operation, 32)
         && NativeUpdateJson.Hex(RequestSha256, 64) && !string.IsNullOrWhiteSpace(Channel);
 }
 
@@ -60,7 +60,7 @@ public sealed record NativeUpdateRequest(string RequestId, string? Operation, st
 /// separately bind that observation to the current installation and service run.
 public sealed record NativeMaintenance(string Channel, string Phase, string Detail,
     NativeCurrentStatus? CurrentStatus, double? LastCheck, string? ApplicationVersion,
-    NativeApplicationPart? NativeApplication, NativeUpdateRequest? NativeUpdate)
+    NativeApplicationPart? NativeApplication, NativeUpdateRequest? NativeUpdate, bool CanInstall = false)
 {
     public const int MaximumBytes = 65536;
     public bool CanFinishNative => NativeUpdate is { CanRestart: true } request && request.Channel == Channel;
@@ -101,7 +101,7 @@ public sealed record NativeMaintenance(string Channel, string Phase, string Deta
             if (id != "native-application") continue;
             var status = NativeUpdateJson.Text(part, "status", 32);
             var available = NativeUpdateJson.Boolean(part, "updateAvailable");
-            if (status is not ("current" or "update" or "unverified") || available != (status == "update"))
+            if (status is not ("current" or "update" or "unverified" or "not_checked") || available != (status == "update"))
                 throw NativeUpdateJson.Invalid();
             native = new(NativeUpdateJson.OptionalText(part, "current", 128),
                 NativeUpdateJson.OptionalText(part, "latest", 128), NativeUpdateJson.OptionalText(part, "source", 128),
@@ -110,20 +110,21 @@ public sealed record NativeMaintenance(string Channel, string Phase, string Deta
         NativeUpdateRequest? request = null;
         if (maintenance.TryGetProperty("nativeUpdate", out var pending) && pending.ValueKind != JsonValueKind.Null)
         {
-            var requestId = NativeUpdateJson.Text(pending, "requestId", 32);
+            var requestId = NativeUpdateJson.Text(pending, "requestId", 200);
             var operation = NativeUpdateJson.OptionalText(pending, "operation", 32);
             var status = NativeUpdateJson.Text(pending, "status", 64);
             var ready = NativeUpdateJson.Boolean(pending, "readyToExit");
             var digest = NativeUpdateJson.OptionalText(pending, "requestSha256", 64);
             var requestChannel = NativeUpdateJson.OptionalText(pending, "channel", 64);
-            if (!NativeUpdateJson.Hex(requestId, 32) || operation != null && !NativeUpdateJson.Hex(operation, 32)
+            if (operation != null && !NativeUpdateJson.Hex(operation, 32)
                 || digest != null && !NativeUpdateJson.Hex(digest, 64)
                 || status == "native-ready" && (digest == null || operation == null || requestChannel == null)
                 || ready && status != "native-ready") throw NativeUpdateJson.Invalid();
             request = new(requestId, operation, status, ready, digest, requestChannel,
                 NativeUpdateJson.Text(pending, "message", 1024, empty: true));
         }
-        return new(channel, phase, detail, current, lastCheck, application, native, request);
+        return new(channel, phase, detail, current, lastCheck, application, native, request,
+            NativeUpdateJson.Boolean(updates, "canInstall"));
     }
 }
 
