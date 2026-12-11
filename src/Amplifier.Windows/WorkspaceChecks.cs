@@ -101,6 +101,8 @@ internal static class WorkspaceChecks
                 "Interactive web header was treated as draggable native caption.");
             Require(NativeCaption(firstWindow), "The native maximize caption region was lost.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.amplifierWindow.getState().computerName") == "\"First account\"", "Native header lost its captured computer.");
+            Require(await firstView.CoreWebView2.ExecuteScriptAsync("amplifierWindow.version === 3 && amplifierWindow.getState().localMaintenance === false") == "true",
+                "A remote workspace claimed this PC's update controls.");
             Require(Descendant<System.Windows.Controls.Menu>(firstWindow) == null, "The extra native menu row remains.");
             firstView.ZoomFactor = 2;
             await Until(() => firstWindow.IntegratedHeader);
@@ -362,6 +364,16 @@ internal static class WorkspaceChecks
                 "Reconnect did not retain the current window, captured computer or chosen Settings group.");
             var settingsEntries = local.Entries;
             await settingsView.CoreWebView2.ExecuteScriptAsync("window.settingsDocument = {}; window.savedSettingsDocument = settingsDocument;");
+            Require(owner.HasLocalMaintenance(localComputer) && !owner.HasLocalMaintenance(first)
+                && !owner.HasLocalMaintenance(localComputer with { Id = Guid.NewGuid().ToString("N") }),
+                "Local maintenance matched an origin without its current installed registration.");
+            settingsWindow.OpenSettings(WorkspaceSettingsSection.Updates);
+            await UntilScript(settingsView, "amplifierWindow.getState().localMaintenance", "true");
+            Require(settings.Section == WorkspaceSettingsSection.Updates
+                && await settingsView.CoreWebView2.ExecuteScriptAsync("settingsDocument === savedSettingsDocument") == "true",
+                "Local update presentation reloaded the document or omitted its mounted native controls.");
+            settingsWindow.OpenSettings(WorkspaceSettingsSection.Privacy);
+            await UntilScript(settingsView, "amplifierWindow.getState().localMaintenance", "false");
             local.State = "stopped"; await owner.CheckLocalStatus();
             await UntilScript(settingsView, "window.amplifierWindow === null", "true");
             Require(settingsWindow.OfflineSettings && local.Changes == 11,
@@ -622,6 +634,13 @@ internal static class WorkspaceChecks
         await owner.ReopenForNativeUpdate();
         Require(local.NativeFinishes == 0, "A mismatched request launched the native finish helper.");
         local.NativeState = local.NativeState with { NativeUpdate = ready with {
+            Status = "waiting-for-service", ReadyToExit = false, RequestSha256 = null, Message = "Updating the service." } };
+        await owner.CheckNativeStatus();
+        local.LoseMaintenanceReply = true;
+        await owner.CheckNativeStatus();
+        Require(owner.NativeMaintenance == null && local.NativeFinishes == 0 && local.NativeCommands == commands + 2,
+            "A temporary service restart observation replayed the accepted Update.");
+        local.NativeState = local.NativeState with { NativeUpdate = ready with {
             Status = "preparing", ReadyToExit = false, RequestSha256 = null, Message = "Preparing the app." } };
         await owner.CheckNativeStatus();
         Require(owner.Preferences.LocalInstallation!.NativeRequest == null && !owner.CanUpdateNative && !owner.CanFinishNative
@@ -735,9 +754,22 @@ internal static class WorkspaceChecks
         Require(owner.NativeMaintenance == null && local.NativeFinishes == 3,
             "Unavailable status was treated as permission to finish the accepted Update.");
         local.NativeState = local.NativeState with { NativeUpdate = ready with { RequestId = unobserved.Id } };
+        var recovered = new SyntheticNativeFinish { RefuseReady = true };
+        local.NextNativeFinish = recovered;
         await owner.CheckNativeStatus();
-        Require(owner.CanFinishNative && local.NativeFinishes == 3 && local.NativeCommands == commands + 4,
-            "Recovering a failed status observation silently retried an ended update continuation.");
+        Require(owner.CanFinishNative && local.NativeFinishes == 4 && local.NativeCommands == commands + 4
+            && recovered.ReadyCalls == 1 && recovered.Commits == 0,
+            "The accepted Update did not continue once after its service status recovered.");
+        await owner.CheckNativeStatus();
+        Require(local.NativeFinishes == 4, "A refused continuation repeated after status recovery.");
+        local.NativeState = local.NativeState with { NativeApplication = null, NativeUpdate = null, CanInstall = true };
+        await owner.CheckNativeStatus();
+        await owner.RunNativeCommand("updates.install");
+        Require(owner.Preferences.LocalInstallation!.NativeRequest == null && owner.NativeMaintenance == null
+            && local.NativeCommands == commands + 5 && local.NativeFinishes == 4,
+            "A service-only Update waited for or attempted a desktop finish.");
+        await owner.CheckNativeStatus();
+        Require(local.NativeFinishes == 4, "Service-only status manufactured a desktop continuation.");
         local.BeforeNativeCommand = null;
     }
     private static async Task LocalEntryWorkspace(ClientController owner, SyntheticInstalledService local,
@@ -987,7 +1019,7 @@ internal static class WorkspaceChecks
         public TaskCompletionSource? PendingChange;
         public NativeMaintenance NativeState = new("recommended", "idle", "Ready.",
             new("current", "You're up to date", "The observed components are ready."), 1234.25, "1.0.0",
-            new("1.0.0", "1.1.0", new string('b', 40), "update", true, "An app update is available."), null);
+            new("1.0.0", "1.1.0", new string('b', 40), "update", true, "An app update is available."), null, CanInstall: true);
         public NativeCommandIntent? LastNativeCommand;
         public bool LoseNativeReply, LoseMaintenanceReply;
         public Action<LocalInstallation, NativeCommandIntent>? BeforeNativeCommand;

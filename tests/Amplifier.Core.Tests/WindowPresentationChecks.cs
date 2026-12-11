@@ -70,6 +70,19 @@ internal static class WindowPresentationChecks
             Assert(Read2(menu) is { Type: "computers", Settings: null });
             Assert(Read2(menu[..^1] + ",\"settings\":null}") == null);
         });
+        Check("version three keeps layout fields exact and local maintenance is native state only", () => {
+            var layout = JsonSerializer.Serialize(new { version = 3, type = "layout", revision = 7,
+                viewport = new { width = 1200, height = 800 }, dragRegions = new[] { Rect() },
+                background = "#123456", settings = new { group = "updates" } });
+            WindowPresentationMessage? Read3(string json) => WindowPresentation.Read(json, 7, 1200, 800, title, version: 3);
+            Assert(Read3(layout) is { Settings.Group: WorkspaceSettingsSection.Updates, CurrentViewport: true });
+            Assert(Read3(layout[..^1] + ",\"localMaintenance\":true}") == null);
+            Assert(Read3(layout.Replace("\"version\":3", "\"version\":2")) == null);
+            Assert(Read3(layout.Replace("\"group\":\"updates\"", "\"group\":\"updates\",\"command\":\"update\"")) == null);
+            Assert(Read3(layout.Replace("\"width\":1200", "\"width\":800")) is { CurrentViewport: false, Settings: null });
+            Assert(Read3(JsonSerializer.Serialize(new { version = 3, type = "computers", revision = 7, anchor = Rect() }))
+                is { Type: "computers", Settings: null });
+        });
         return count;
     }
 }

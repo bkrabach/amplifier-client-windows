@@ -75,7 +75,7 @@ internal static class NativeAppUpdateChecks
             Assert(observed.CurrentStatus?.Title == "You're up to date" && observed.ApplicationVersion == "1.2.3");
             Assert(observed.NativeApplication is { Current: "1.0.0", Latest: "1.1.0", UpdateAvailable: true });
             Assert(observed.NativeUpdate is { CanRestart: true, RequestId: Request, Operation: Operation });
-            Assert(observed.NativeUpdate!.RequestSha256 == Digest);
+            Assert(observed.NativeUpdate!.RequestSha256 == Digest && observed.CanInstall);
             var noNative = StatusNode(); noNative["maintenance"]!["parts"] = new JsonArray();
             noNative["maintenance"]!.AsObject().Remove("nativeUpdate");
             noNative["maintenance"]!["updates"]!["phase"] = "native-ready";
@@ -85,7 +85,7 @@ internal static class NativeAppUpdateChecks
         });
         await Check("startup display omissions and unverified native rows never become readiness", () => {
             var value = StatusNode();
-            value["maintenance"]!["updates"] = new JsonObject();
+            value["maintenance"]!["updates"] = new JsonObject { ["canInstall"] = false };
             value["maintenance"]!["parts"] = JsonNode.Parse("[{\"id\":\"native-application\",\"status\":\"unverified\",\"updateAvailable\":false,\"detail\":\"No accepted selection.\"}]");
             value["maintenance"]!["nativeUpdate"] = JsonSerializer.SerializeToNode(new {
                 requestId = Request, status = "unavailable", readyToExit = false, message = "Try again after connecting." });
@@ -97,6 +97,13 @@ internal static class NativeAppUpdateChecks
                 requestId = Request, operation = Operation, status = "preparing", readyToExit = false,
                 channel = "recommended", message = "Preparing the app." });
             Assert(NativeMaintenance.Read(value.ToJsonString()).NativeUpdate is { CanRestart: false, RequestSha256: null });
+            value["maintenance"]!["parts"]![0]!["status"] = "not_checked";
+            value["maintenance"]!["nativeUpdate"]!["status"] = "waiting-for-service";
+            var waiting = NativeMaintenance.Read(value.ToJsonString());
+            Assert(!waiting.CanInstall && waiting.NativeApplication!.Status == "not_checked"
+                && waiting.NativeUpdate is { CanRestart: false, RequestId: Request, Operation: Operation });
+            value["maintenance"]!["nativeUpdate"]!["requestId"] = "browser-update-123";
+            Assert(NativeMaintenance.Read(value.ToJsonString()).NativeUpdate!.RequestId == "browser-update-123");
             return Task.CompletedTask;
         });
         await Check("maintenance accepts bounded ordinary component inventories beyond sixty-four rows", () => {
@@ -137,7 +144,8 @@ internal static class NativeAppUpdateChecks
                 await RefuseRead(value.ToJsonString());
             }
             foreach (var (key, replacement) in new (string, JsonNode?)[] {
-                ("requestId", JsonValue.Create(Request.ToUpperInvariant())), ("operation", JsonValue.Create("x")),
+                ("requestId", JsonValue.Create("")), ("requestId", JsonValue.Create(new string('x', 201))),
+                ("requestId", JsonValue.Create("unsafe\nrequest")), ("operation", JsonValue.Create("x")),
                 ("requestSha256", JsonValue.Create(Digest.ToUpperInvariant())), ("requestSha256", null),
                 ("status", JsonValue.Create("preparing")),
                 ("readyToExit", JsonValue.Create("true")), ("message", JsonValue.Create("unsafe\ntext")) })
@@ -147,6 +155,10 @@ internal static class NativeAppUpdateChecks
             }
             var notReady = StatusNode(); notReady["maintenance"]!["nativeUpdate"]!["readyToExit"] = false;
             Assert(!NativeMaintenance.Read(notReady.ToJsonString()).NativeUpdate!.CanRestart);
+            var absentInstall = StatusNode(); absentInstall["maintenance"]!["updates"]!.AsObject().Remove("canInstall");
+            await RefuseRead(absentInstall.ToJsonString());
+            var invalidInstall = StatusNode(); invalidInstall["maintenance"]!["updates"]!["canInstall"] = "true";
+            await RefuseRead(invalidInstall.ToJsonString());
         });
         await Check("all observation duplicate keys unsafe text and size depth excess refuse safely", async () => {
             await RefuseRead(Status()[..^1] + ",\"ok\":true}");
@@ -278,7 +290,7 @@ internal static class NativeAppUpdateChecks
     private static string Ready() => JsonSerializer.Serialize(new { schemaVersion = 1, status = "ready", operation = Operation, requestSha256 = Digest });
     private static string Status() => JsonSerializer.Serialize(new {
         ok = true, service = "running", processVerified = true, maintenance = new {
-            channel = "recommended", updates = new { phase = "idle", detail = "Ready.", lastCheck = 1234.25,
+            channel = "recommended", updates = new { phase = "idle", detail = "Ready.", lastCheck = 1234.25, canInstall = true,
                 currentStatus = new { status = "current", title = "You're up to date", detail = "Components are ready.", action = (string?)null } },
             parts = new object[] { new { id = "application", version = "1.2.3" },
                 new { id = "native-application", current = "1.0.0", latest = "1.1.0", source = new string('b', 40),

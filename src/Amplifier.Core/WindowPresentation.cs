@@ -17,7 +17,7 @@ public static class WindowPresentation
 {
     public static WindowPresentationMessage? Read(string json, long revision, double width, double height, WindowRect? titleArea, int version = 1)
     {
-        if (version is not (1 or 2) || json.Length > 16384 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
+        if (version is not (1 or 2 or 3) || json.Length > 16384 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
         try
         {
             using var parsed = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
@@ -35,7 +35,7 @@ public static class WindowPresentation
                 ? Keys(value, "version", "revision", "type", "viewport", "dragRegions", "background")
                 : Keys(value, "version", "revision", "type", "viewport", "dragRegions", "background", "settings"))) return null;
             WindowSettings? settings = null;
-            if (version == 2 && value.GetProperty("settings") is var mounted && mounted.ValueKind != JsonValueKind.Null)
+            if (version >= 2 && value.GetProperty("settings") is var mounted && mounted.ValueKind != JsonValueKind.Null)
             {
                 if (!Keys(mounted, "group")) return null;
                 var group = mounted.GetProperty("group");

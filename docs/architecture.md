@@ -282,25 +282,35 @@ mounted binding; resize-stale messages are inert. Offline or with no computer,
 the same WorkspaceWindow shows those controls with a native six-group chooser.
 Settings entry performs no service start. Native confirmation dialogs remain
 owned by the containing window. The web view stays at the content origin so
-validated drag coordinates keep their existing meaning.
+validated drag coordinates keep their existing meaning. Version 3 of the
+presentation adapter reports `localMaintenance` only while the exact local
+registration/address/host and mounted Updates controls match. The shared client
+then moves the service summary to Details and omits duplicate primary controls.
+It retains actionable problems, restart/work choices and channel policy. Other
+groups, remote workspaces and offline native Settings do not claim that flag.
+The layout message fields remain version 2's; this adds no browser command.
 Local appearance and connection controls remain usable while the service is
 stopped or unavailable. Updates & repair shows local service controls and the
-running native assembly version. Host update/channel editors remain with the
-named computer. The Windows CLI does not implement Repair: the native control
+running native assembly version. The matching local workspace presents one installation Check/Update; the
+named computer retains its channel and automatic-update editors. Remote
+workspaces keep their own web update controls beside clearly local PC controls. The Windows CLI does not implement Repair: the native control
 opens the maintained Windows Setup guide, explicitly for this PC.
 
 For app updates, the installed stable command reads authenticated `service status
 --json` for the exact saved data folder. Its current maintenance projection supplies
 the service version, channel, native version comparison and native-operation state.
 One coalesced reader observes while Updates & repair is visible or an accepted
-Update app action is awaiting its result; repeated rendering
+Update action is awaiting its result; repeated rendering
 does no filesystem work, setup inventory or network update check. A slow original
 read stays owned until exit rather than spawning overlapping status children.
 Neither a saved version nor command acceptance means an update check completed.
 
-The explicit Check and Update app controls save one request ID/action in the existing
-local-installation Preferences record before invoking `update --native --check` or
-`update --native`, with `--json --request-id` and the exact data folder. Canonical
+The explicit Check and Update controls save one request ID/action in the existing
+local-installation Preferences record before invoking `update --check` or `update`,
+with `--json --request-id` and the exact data folder. The installed update owner
+carries the service, components and desktop through that one request. Desktop
+preparation waits for its captured service and launcher, not unrelated component
+work, and does not add a desktop to a service-only installation. Canonical
 rejection/unavailability receipts may return exit 1 and remain distinct from a lost
 reply. An unobserved preparation request prevents another preparation; only its
 matching host projection takes over correlation. Current check/status fields are
@@ -309,10 +319,11 @@ catalog, recipe resolver, command ledger or automatic resubmission.
 Changing the selected channel does not invalidate an original outcome or hide the
 rest of Settings. A prepared update can finish only on its captured channel.
 
-The accepted Update app action keeps its exact installation and request in memory
+The accepted Update action keeps its exact installation and request in memory
 until the existing reader observes its result. Its matching ready result continues
 once through the same reopen path, even if the person leaves Settings. No continuation
-is saved or restored at startup. An unavailable observation, changed installation,
+is saved or restored at startup. A temporarily unavailable read during service
+restart preserves only the already-accepted original intent. A changed installation,
 terminal preparation result or failed/cancelled reopen ends that continuation;
 it never repeats an issued command. Reopen to finish remains the explicit recovery
 action for an already prepared update after a refusal, cancellation or earlier app

@@ -135,7 +135,7 @@ internal sealed class InstalledLocalService : IInstalledLocalService
         InstalledService selected;
         try { selected = NativeBinding(installation); await Maintenance(installation); }
         catch (Exception error) { throw new ServiceCommandNotStarted(error); }
-        var args = new List<string> { "--data-dir", installation.Home, "update", "--native", "--json", "--request-id", intent.Id };
+        var args = new List<string> { "--data-dir", installation.Home, "update", "--json", "--request-id", intent.Id };
         if (intent.Action == "updates.check") args.Add("--check");
         var receipt = await Run(selected, args.ToArray(), limit: null, effect: true,
             async reader => NativeCommandReceipt.Read(await ReadBounded(reader), intent),

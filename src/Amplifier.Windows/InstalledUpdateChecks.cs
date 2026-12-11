@@ -188,7 +188,7 @@ internal sealed class InstalledUpdateChecks : IInstalledLocalService
         // This baseline requires no prior native offer, even a terminal one;
         // repeated installed updates are not covered. Component-check phase is
         // independent: the real stage/helper owns unchanged-host admission.
-        return current with { NativeUpdate = offer,
+        return current with { NativeUpdate = offer, CanInstall = true,
             NativeApplication = new(current.NativeApplication?.Current, current.NativeApplication?.Latest,
                 plan.TargetSource, "update", true, "Explicit installed workspace check using the verified retained stage.") };
     }
