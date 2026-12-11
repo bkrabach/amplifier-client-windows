@@ -723,7 +723,8 @@ internal static class WorkspaceChecks
         local.LoseNativeReply = true;
         await owner.RunNativeCommand("updates.install");
         var unknown = owner.Preferences.LocalInstallation!.NativeRequest!;
-        local.NativeState = local.NativeState with { NativeUpdate = null };
+        local.NativeState = local.NativeState with { NativeUpdate = null, Phase = "staging", CanInstall = false,
+            CurrentStatus = new("working", "Updating Amplifier", "The installed owner is preparing the update.") };
         await owner.CheckNativeStatus();
         await owner.RunNativeCommand("updates.install");
         Require(unknown is { Action: "updates.install" } && unknown.Id != installIntent.Id
@@ -734,7 +735,8 @@ internal static class WorkspaceChecks
             && local.Changes == serviceChanges && local.Entries == entryCount
             && (owner.Preferences.LocalInstallation with { NativeRequest = null }) == originalBinding,
             "Unknown Update was replayed, lost its identity, changed installation authority or touched the service.");
-        local.NativeState = local.NativeState with { NativeUpdate = ready with { RequestId = unknown.Id } };
+        local.NativeState = local.NativeState with { Phase = "idle", CanInstall = true,
+            CurrentStatus = observation!.CurrentStatus, NativeUpdate = ready with { RequestId = unknown.Id } };
         await owner.CheckNativeStatus();
         Require(owner.CanFinishNative && local.NativeFinishes == 3 && local.NativeCommands == commands + 3,
             "A later ready receipt automatically reopened an Update whose original acceptance was uncertain.");
@@ -770,6 +772,86 @@ internal static class WorkspaceChecks
             "A service-only Update waited for or attempted a desktop finish.");
         await owner.CheckNativeStatus();
         Require(local.NativeFinishes == 4, "Service-only status manufactured a desktop continuation.");
+
+        // A lost reply is transport uncertainty, not an indefinite service-wide
+        // lock. The current authenticated owner can permit a new explicit action
+        // without reporting the earlier request successful or sending it again.
+        foreach (var desktop in new[] { false, true })
+        foreach (var outcome in new[] { "current", "available" })
+        {
+            local.NativeState = observation! with { NativeApplication = desktop ? observation.NativeApplication : null,
+                NativeUpdate = null, CanInstall = true };
+            await owner.CheckNativeStatus();
+            var commandsBefore = local.NativeCommands;
+            var finishesBefore = local.NativeFinishes;
+            local.LoseNativeReply = true;
+            await owner.RunNativeCommand("updates.install");
+            var lost = owner.Preferences.LocalInstallation!.NativeRequest!;
+            Require(lost is { Action: "updates.install" } && local.NativeCommands == commandsBefore + 1,
+                "The lost command was not retained as one original intent.");
+            local.LoseMaintenanceReply = true;
+            await owner.CheckNativeStatus();
+            Require(owner.NativeMaintenance == null && owner.Preferences.LocalInstallation!.NativeRequest == lost
+                && !owner.CanUpdateNative && local.NativeCommands == commandsBefore + 1,
+                "Unavailable owner status cleared or replayed an uncertain command.");
+            foreach (var phase in new[] { "checking", "staging", "validating", "activating" })
+            {
+                local.NativeState = local.NativeState with { Phase = phase, CanInstall = false,
+                    CurrentStatus = new("working", "Updating Amplifier", "Work is still active.") };
+                await owner.CheckNativeStatus();
+                Require(owner.Preferences.LocalInstallation!.NativeRequest == lost && !owner.CanUpdateNative,
+                    "An active service operation lost its original transport intent.");
+            }
+            foreach (var phase in new[] { "waiting-for-service", "preparing", "ready", "native-ready", "unknown" })
+            {
+                var pending = ready with { RequestId = Guid.NewGuid().ToString("N"), Status = phase,
+                    ReadyToExit = phase == "native-ready" };
+                local.NativeState = local.NativeState with { Phase = "idle", CanInstall = true,
+                    CurrentStatus = observation.CurrentStatus, NativeUpdate = pending };
+                await owner.CheckNativeStatus();
+                Require(owner.Preferences.LocalInstallation!.NativeRequest == lost && !owner.CanUpdateNative
+                    && !owner.CanFinishNative && owner.NativeMaintenance?.NativeUpdate == pending
+                    && local.NativeFinishes == finishesBefore && local.NativeCommands == commandsBefore + 1,
+                    "Current availability discarded a different active or unknown native operation.");
+            }
+            var retainedFailure = outcome == "available" ? ready with {
+                Status = "failed", ReadyToExit = false, RequestSha256 = null,
+                Message = "The original preparation failed; this evidence remains." } : null;
+            local.NativeState = local.NativeState with { Phase = outcome == "current" ? "idle" : "available",
+                CurrentStatus = new(outcome, outcome == "current" ? "You're up to date" : "Updates available", "Current owner result."),
+                CanInstall = outcome == "available", NativeUpdate = retainedFailure };
+            // A real app restart has no accepted in-process continuation. Its
+            // ordinary status read must recover the same saved transport intent.
+            using (var restarted = new ClientController(state, localService: local))
+            {
+                await restarted.CheckNativeStatus();
+                Require(restarted.Preferences.LocalInstallation!.NativeRequest == null && restarted.CanCheckNative
+                    && restarted.CanUpdateNative == (outcome == "available")
+                    && restarted.NativeMaintenance?.NativeUpdate == retainedFailure
+                    && local.NativeCommands == commandsBefore + 1 && local.NativeFinishes == finishesBefore,
+                    "Restart kept an obsolete transport fence or replayed its command instead of observing current eligibility.");
+            }
+            await owner.CheckNativeStatus();
+            Require(owner.Preferences.LocalInstallation!.NativeRequest == null && owner.CanCheckNative
+                && owner.CanUpdateNative == (outcome == "available") && !owner.CanFinishNative
+                && owner.NativeMaintenance?.NativeUpdate == retainedFailure
+                && AtomicFile.Read(Path.Combine(state, "preferences.json"), Preferences.ForNewUser).LocalInstallation?.NativeRequest == null
+                && local.NativeCommands == commandsBefore + 1 && local.NativeFinishes == finishesBefore
+                && local.Changes == serviceChanges && local.Entries == entryCount
+                && owner.Preferences.LocalInstallation == originalBinding,
+                "Current owner eligibility did not retire only the obsolete transport record.");
+            if (outcome == "available")
+            {
+                local.LoseNativeReply = true;
+                await owner.RunNativeCommand("updates.install");
+                Require(local.NativeCommands == commandsBefore + 2 && local.LastNativeCommand is { } fresh
+                    && fresh.Id != lost.Id && owner.Preferences.LocalInstallation!.NativeRequest == fresh,
+                    "A new explicit Update reused or replayed the earlier uncertain intent.");
+                await owner.CheckNativeStatus();
+                Require(local.NativeCommands == commandsBefore + 2 && local.NativeFinishes == finishesBefore,
+                    "Observing the new explicit request sent another command.");
+            }
+        }
         local.BeforeNativeCommand = null;
     }
     private static async Task LocalEntryWorkspace(ClientController owner, SyntheticInstalledService local,
