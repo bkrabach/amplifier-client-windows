@@ -26,6 +26,7 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
+      - run: node --test tests/*.test.mjs
   windows:
     name: Windows build and rendering
     if: github.event_name != 'workflow_dispatch' || inputs.runtime != 'win-arm64'

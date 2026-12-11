@@ -108,6 +108,51 @@ schemes and credential-bearing URLs are refused. Certificate failures are cancel
 no bypass or host objects are installed. The canonical served
 web client remains the sole workspace implementation.
 
+### App-only restart continuity
+
+Each retained `WorkspaceView` has its own opaque 32-lowercase-hex identity, including
+hidden views and independent windows showing the same registration. The document-start
+adapter exposes only read-only `amplifierView` version, ID and exact origin. The shared
+web client's existing private view/storage owners retain drafts, reading position and
+uncertain input; native code never exports those values, credentials or page URLs.
+
+`ClientController.PrepareAppRestart` freezes native window input for one correlated
+attempt. Every retained document must confirm `amplifierViewLifecycle.prepareRestart`
+with that request ID. The fixed WebView2 receipt is bounded and carries only its
+view, document and request identity, readiness and a closed refusal code. Hidden
+documents use the same top-level origin and current-registration checks. Navigation,
+renderer loss, cancellation and changed registration invalidate readiness. A missing
+receiver, unsaved editor or failed storage flush refuses the restart; a finite wait
+also refuses rather than becoming permission to exit. All attempted views receive
+`cancelRestart` and all native windows regain input. Nothing retries preparation or
+replays a user action.
+
+The authored workspace and exact `/login` documents use that same lifecycle.
+An empty idle sign-in page or expired entry with private readers unmounted can
+confirm readiness through its owner; the URL or absence of a consumer is never
+evidence of readiness. Typed credentials, unresolved entry tickets/submissions
+and current local edits keep their normal safeguards. A mounted offline workspace
+uses its durable storage and current unsaved-work checks, not network availability.
+
+Only after every view is ready does the existing atomic Preferences owner save the
+window grouping, active retained view, registration/session binding, purpose and
+geometry. `ExitForAppRestart` rechecks readiness and uses ordinary application
+shutdown, bypassing `PrepareQuit` and every local service command. Disposal preserves
+the saved metadata. On the next ordinary startup the same owner consumes it and
+restores each view's ID at its captured origin before web boot; the web client owns
+content recovery. New unrelated windows get new IDs. Removed or rebound registrations
+cannot inherit a saved view; unrelated valid windows are retained. If a removed
+visible view leaves valid hidden views, the window restores neutral native Settings
+with those views still retained, without selecting another computer. The installed
+command owns replacement and relaunch as described below; native code adds no
+browser store or content serialization. Actual two-process Windows
+installation/restart remains separately unqualified.
+
+Portable checks cover metadata, correlation and all-view cancellation. The existing
+native workspace fixture additionally exercises real WebView2 admission, hidden-view
+refusal, cancellation and native-owner recreation in one process with synthetic
+lifecycle receivers. It does not establish cross-process or real web-client recovery.
+
 `WorkspaceChrome` integrates the shared web header with real Windows controls.
 WebView2's composition control avoids a child-window surface covering DWM's
 caption buttons. `WindowChrome` keeps the resize border and DWM buttons; native
@@ -242,8 +287,43 @@ Local appearance and connection controls remain usable while the service is
 stopped or unavailable. Updates & repair shows local service controls and the
 running native assembly version. Host update/channel editors remain with the
 named computer. The Windows CLI does not implement Repair: the native control
-opens the maintained Windows Setup guide, explicitly for this PC. There is no
-native app update check, and no current/up-to-date claim is inferred.
+opens the maintained Windows Setup guide, explicitly for this PC.
+
+For app updates, the installed stable command reads authenticated `service status
+--json` for the exact saved data folder. Its current maintenance projection supplies
+the service version, channel, native version comparison and native-operation state.
+One coalesced reader observes while Updates & repair is visible; repeated rendering
+does no filesystem work, setup inventory or network update check. A slow original
+read stays owned until exit rather than spawning overlapping status children.
+Neither a saved version nor command acceptance means an update check completed.
+
+The explicit Check and Update app controls save one request ID/action in the existing
+local-installation Preferences record before invoking `update --native --check` or
+`update --native`, with `--json --request-id` and the exact data folder. Canonical
+rejection/unavailability receipts may return exit 1 and remain distinct from a lost
+reply. An unobserved preparation request prevents another preparation; only its
+matching host projection takes over correlation. Current check/status fields are
+observations, never reconstructed completion proof. There is no new native update
+catalog, recipe resolver, command ledger or automatic resubmission.
+Changing the selected channel does not invalidate an original outcome or hide the
+rest of Settings. A prepared update can finish only on its captured channel.
+
+Reopen to finish revalidates the exact ready operation and launches the installed
+`update --finish-native` helper with this app's PID and Windows creation identity.
+The running image must be the installed `bin/desktop/Amplifier.exe`. The helper owns
+original-stage validation, the parent process handle, replacement, verification and
+relaunch. Its private pipes exchange only fixed UTF-8 READY/COMMIT lines, each at most
+1024 bytes including LF and bound to operation plus original request digest. No path,
+credential, recipe or generic native action is transported over that pipe.
+
+After READY, all retained views prepare the existing restart checkpoint. The final
+readiness check, synchronous bounded COMMIT write/flush and app-only shutdown occur
+in one dispatcher turn. Before COMMIT any refusal/cancellation resumes every view
+and closes the helper's input without replacement. Once emission begins the app
+exits even if the pipe result is uncertain, preserving the checkpoint; it never
+leaves a committed helper waiting for a later unrelated quit. No helper is killed
+or retried. Service Start/Stop/Restart remain separate actions and are not entered
+by this app-only update path.
 
 Current Apps-list records display Amplifier; exact older preview records remain
 accepted without rewriting them. Both retain the packaged installation's

@@ -5,7 +5,7 @@ namespace Amplifier.Core;
 /// Explicit installation-owned binding, not authority inferred from a computer's URL.
 public sealed record LocalInstallation(string RegistrationId, string RegistryKey, string Root,
     string Launcher, string Home, string Origin, string? PendingAction = null,
-    string? LastUnconfirmedAction = null);
+    string? LastUnconfirmedAction = null, NativeCommandIntent? NativeRequest = null);
 
 public sealed record LocalServiceObservation(string Home, string Origin, string State, bool Ready)
 {

@@ -22,6 +22,7 @@ internal sealed class WorkspaceChrome : IDisposable
     private WindowState restoredState;
     public bool Integrated { get; private set; }
     public bool FullScreen => fullScreen;
+    internal WindowState RestoredWindowState => fullScreen ? restoredState : window.WindowState;
     public event Action? Changed;
 
     public WorkspaceChrome(Window window, Action computers, Action commands)

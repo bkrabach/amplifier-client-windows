@@ -26,6 +26,7 @@ public sealed class Preferences
     public double? AvatarLeft { get; set; }
     public double? AvatarTop { get; set; }
     public Dictionary<string, string> Dismissed { get; set; } = [];
+    public WorkspaceRestartState? WorkspaceRestart { get; set; }
 }
 
 public static class AtomicFile

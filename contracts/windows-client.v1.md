@@ -66,6 +66,16 @@ Source implementation, physical acceptance and published delivery are distinct.
   historical uncertainty does not disable a healthy computer. Native version display is the running desktop version,
   not a claim that a desktop update check passed. Repair names this PC and uses
   ordinary Windows Setup while preserving the host's separate update settings.
+  An app-only restart leaves that service and its work running. Every retained
+  workspace must confirm that its current local state is safe before native windows
+  close; refusal or cancellation leaves all windows usable. Reopening restores each
+  distinct view in its original registered account and window. Recovery content stays
+  browser-owned and never authorizes replay of uncertain input.
+  Updates & repair offers an explicit app check, preparation and reopening through
+  the installed owner's current update state. Accepted requests are not completed
+  updates. Lost replies retain their original identity and never trigger another
+  preparation automatically. Final reopening requires the same ready installation
+  operation and every retained view; it never stops the service or active work.
 
 Acceptance follows shared DJ1–DJ7 on Windows with exact client/host versions,
 synthetic fixtures, real interaction and separately qualified release artifacts.
