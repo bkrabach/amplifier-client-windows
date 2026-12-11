@@ -52,7 +52,9 @@ internal sealed class ClientController : IDisposable
     internal bool CanCheckNative => !Preview && !disposed && !nativeBusy && !nativeReading && !localBusy
         && !workspaces.Restarting && Preferences.LocalInstallation != null && !UnobservedNativeRequest;
     internal bool CanUpdateNative => CanCheckNative && NativeMaintenance?.CanInstall == true
-        && (NativeMaintenance.NativeUpdate == null || NativeMaintenance.NativeUpdate.Status is "current" or "installed" or "failed" or "cancelled" or "rejected" or "unavailable");
+        && NativeOperationSettled(NativeMaintenance);
+    private static bool NativeOperationSettled(NativeMaintenance current) => current.NativeUpdate is null
+        or { Status: "current" or "installed" or "failed" or "cancelled" or "rejected" or "unavailable" };
     internal bool CanFinishNative => CanCheckNative && NativeMaintenance?.CanFinishNative == true;
     internal string NativeUpdateStatus => NativeUpdateMessage
         ?? (UnobservedNativeRequest ? "The previous app update has not confirmed its result. Its saved request is being checked; it will not be sent again."
@@ -237,10 +239,19 @@ internal sealed class ClientController : IDisposable
             var current = await localService.Maintenance(binding);
             if (disposed || !ReferenceEquals(Preferences.LocalInstallation, binding)) return;
             NativeMaintenance = current;
-            // The host's exact projection takes over correlation. This does not
-            // turn acceptance or a current status into proof of check completion.
-            if (binding.NativeRequest is { Action: "updates.install" } intent && current.NativeUpdate?.RequestId == intent.Id)
-                LocalBinding(binding with { NativeRequest = null });
+            if (binding.NativeRequest is { Action: "updates.install" } intent)
+            {
+                // Exact host correlation replaces the transport record. After a
+                // lost reply or app restart, current owner eligibility can also
+                // release it for a new explicit action; it does not complete or
+                // replay the old request. Keep an accepted live continuation and
+                // every active/unknown native operation with their real owners.
+                if (current.NativeUpdate?.RequestId == intent.Id
+                    || nativeUpdateToFinish == null && NativeOperationSettled(current)
+                        && (current.CanInstall || current.CurrentStatus?.Status == "current"
+                            && current.Phase is "idle" or "checked" or "installed"))
+                    LocalBinding(binding with { NativeRequest = null });
+            }
             NativeUpdateMessage = null;
         }
         catch (Exception)

@@ -312,9 +312,12 @@ carries the service, components and desktop through that one request. Desktop
 preparation waits for its captured service and launcher, not unrelated component
 work, and does not add a desktop to a service-only installation. Canonical
 rejection/unavailability receipts may return exit 1 and remain distinct from a lost
-reply. An unobserved preparation request prevents another preparation; only its
-matching host projection takes over correlation. Current check/status fields are
-observations, never reconstructed completion proof. There is no new native update
+reply. A matching host projection takes over correlation. After a lost reply or app
+restart, the authenticated owner's current idle eligibility can also retire the
+transport-only hold, allowing a new explicit action without completing or replaying
+the old request. Active and unknown native operations remain with their owners.
+Current check/status fields are observations, never reconstructed completion proof.
+There is no new native update
 catalog, recipe resolver, command ledger or automatic resubmission.
 Changing the selected channel does not invalidate an original outcome or hide the
 rest of Settings. A prepared update can finish only on its captured channel.
