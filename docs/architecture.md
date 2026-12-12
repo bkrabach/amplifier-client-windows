@@ -1,6 +1,6 @@
 # Initial implementation decisions
 
-Windows 11 is the initial target. .NET 10/WPF supplies Fluent settings controls and
+Windows 11 is the initial target. .NET 10/WPF supplies confirmation dialogs and
 transparent layered windows; Win32 nonactivation and work-area APIs implement Tempo.
 This is an implementation choice, not a change to shared state/permission contracts.
 Core protocol/presentation code is independent of Windows and testable without UI.
@@ -273,13 +273,20 @@ through the existing URL-only LaunchQueue, never another editor window or reload
 The originating workspace supplies a captured computer; changing the preferred
 computer cannot retarget that link. The shared client's draft guard decides when
 navigation takes effect; only a current mounted-group report selects native
-content. One reusable native content owner supplies “This PC” controls beside
-the web Settings view, or below it at narrow widths. Online it has no second group
-chooser. The native pane keeps a consistent extent across groups and the compact
-index; outer-window size determines its placement, avoiding viewport feedback.
-Navigation, computer switches, invalid presentation and renderer loss clear the
-mounted binding; resize-stale messages are inert. Offline or with no computer,
-the same WorkspaceWindow shows those controls with a native six-group chooser.
+content. Windows supplies a separate, document-bound `amplifierSettings`
+adapter. The shared client renders desktop and host controls together. Offline
+the same window serves the shared client’s native-settings page from a dedicated
+WebView2 virtual host. The build extracts only the HTML, script and stylesheet
+from the selected application wheel after checking its digest, client revision
+and asset hashes. There is no host request or second editable copy of host state.
+
+Only the active top-level document at the captured origin and path can exchange
+Settings messages. A document identifier correlates replies. Every action also
+requires a current snapshot revision, registration, mounted group and explicit
+supported operation. Only a matching installed computer or the local no-host
+surface may maintain this PC. Native dialogs own address editing and pairing.
+Neither browser credentials, address values nor pairing codes enter the adapter.
+Navigation, computer switches and renderer loss invalidate the current binding.
 Settings entry performs no service start. Native confirmation dialogs remain
 owned by the containing window. The web view stays at the content origin so
 validated drag coordinates keep their existing meaning. Version 3 of the
@@ -290,8 +297,7 @@ It retains actionable problems, restart/work choices and channel policy. Other
 groups, remote workspaces and offline native Settings do not claim that flag.
 The layout message fields remain version 2's; this adds no browser command.
 Local appearance and connection controls remain usable while the service is
-stopped or unavailable. Updates & repair shows local service controls and the
-running native assembly version. The matching local workspace presents one installation Check/Update; the
+stopped or unavailable. General shows local service controls and the running native assembly version. The matching local workspace presents one installation Check/Update; the
 named computer retains its channel and automatic-update editors. Remote
 workspaces keep their own web update controls beside clearly local PC controls. The Windows CLI does not implement Repair: the native control
 opens the maintained Windows Setup guide, explicitly for this PC.

@@ -44,7 +44,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     }
     internal async Task<bool> PrepareRestart(CancellationToken cancellation)
     {
-        if (Restarting || disposing) return false;
+        if (Restarting || disposing || windows.Any(x => x.SettingsBusy)) return false;
         var captured = windows.ToArray();
         var views = captured.SelectMany(x => x.RetainedViews).ToArray();
         var pending = new WorkspaceRestartPreparation(views);
@@ -122,6 +122,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         window.BringForward();
         return true;
     }
+    internal string SettingsDirectory => Path.Combine(directory, "offline-settings");
     public Task<CoreWebView2Environment> Environment(Registration registration)
     {
         var key = WorkspacePolicy.SessionKey(registration);
@@ -194,7 +195,6 @@ internal sealed class WorkspaceWindow : Window
     private readonly TextBlock offlineMessage = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 12, 16, 0) };
     private readonly WrapPanel offlineActions = new() { Margin = new Thickness(16, 8, 16, 0) };
     private SettingsContent? settings;
-    private readonly Button start = new() { Content = "Start Amplifier", Margin = new Thickness(0, 0, 8, 8) };
     private readonly Button reconnect = new() { Content = "Reconnect", Margin = new Thickness(0, 0, 8, 8) };
     private readonly Button viewRecovery = new() { Margin = new Thickness(0, 0, 8, 8), Visibility = Visibility.Collapsed };
     private Registration? settingsContext;
@@ -241,17 +241,11 @@ internal sealed class WorkspaceWindow : Window
     public string? SessionKey => Registration is { } selected ? WorkspacePolicy.SessionKey(selected) : null;
     public Uri? Destination => current?.Destination;
     internal bool Empty => current == null;
-    internal SettingsContent LocalSettings
-    {
-        get
-        {
-            if (settings == null) { settings = new SettingsContent(owner); settingsLayout.Children.Add(settings); }
-            return settings;
-        }
-    }
-    internal bool ShowingLocalSettings => settingsPane.Visibility == Visibility.Visible;
+    internal SettingsContent LocalSettings => settings ??= new SettingsContent(owner, this, manager.SettingsDirectory);
+    internal bool ShowingLocalSettings => offlineSettings || mountedSettings != null;
     internal bool OfflineSettings => offlineSettings;
-    internal bool StackedSettings => Grid.GetRow(settingsPane) == 1;
+    internal bool SettingsBusy => settings?.Pairing == true || OwnedWindows.Count != 0;
+    internal bool HasSeparatePane => settingsPane.Visibility == Visibility.Visible;
     public bool ChatWorkspace { get; }
     internal bool IntegratedHeader => chrome.Integrated;
     internal void ToggleFullScreen() => chrome.ToggleFullScreen();
@@ -268,22 +262,14 @@ internal sealed class WorkspaceWindow : Window
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
         Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        layout.ColumnDefinitions.Add(new()); layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        layout.RowDefinitions.Add(new()); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         layout.Children.Add(pages); layout.Children.Add(settingsPane); Content = layout;
         DockPanel.SetDock(offlineMessage, Dock.Top); settingsLayout.Children.Add(offlineMessage);
         DockPanel.SetDock(offlineActions, Dock.Top); settingsLayout.Children.Add(offlineActions);
         settingsPane.Child = settingsLayout;
-        start.Click += (_, _) => owner.RequestLocalAction("start"); offlineActions.Children.Add(start);
         reconnect.Click += async (_, _) => await ReconnectSettings(); offlineActions.Children.Add(reconnect);
         viewRecovery.Click += (_, _) => current?.Recover(); offlineActions.Children.Add(viewRecovery);
-        var repair = new Button { Content = "Repair this PC…", Margin = new Thickness(0, 0, 8, 8), IsEnabled = !owner.Preview };
-        repair.Click += (_, _) => owner.OpenRepairGuide(); offlineActions.Children.Add(repair);
-        var choose = new Button { Content = "Choose computer", Margin = new Thickness(0, 0, 8, 8) };
-        choose.Click += (_, _) => ShowComputers(); offlineActions.Children.Add(choose);
-        SizeChanged += (_, _) => ArrangeSettings();
         chrome = new WorkspaceChrome(this, () => ShowComputers(), ShowCommands);
-        chrome.Changed += () => { ArrangeSettings(); current?.RefreshPresentation(); };
+        chrome.Changed += () => current?.RefreshPresentation();
         Item(commands, "_New window", () => { if (RegistrationId is { } id) owner.OpenComputer(id, newWindow: true); }, "Ctrl+N");
         Item(commands, "Open in default _browser", () => { if (Destination is { } target) owner.Open(target); }, "Ctrl+Shift+B");
         Item(commands, "_Computers…", () => ShowComputers(), "Ctrl+Shift+M");
@@ -376,34 +362,21 @@ internal sealed class WorkspaceWindow : Window
     {
         mountedSettings = null; offlineSettings = true;
         current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset(); pages.Visibility = Visibility.Hidden;
-        LocalSettings.SetPresentation(Registration, true, section); settingsPane.Visibility = Visibility.Visible;
+        LocalSettings.Hide(); settingsPane.Visibility = Visibility.Visible;
+        LocalSettings.ShowOffline(settingsLayout, section);
         offlineMessage.Text = current?.FailureMessage ?? owner.LocalStatus;
         viewRecovery.Content = current?.RecoveryLabel;
         viewRecovery.Visibility = current?.RecoveryLabel != null ? Visibility.Visible : Visibility.Collapsed;
         offlineMessage.Visibility = Visibility.Visible; offlineActions.Visibility = Visibility.Visible;
-        RefreshComputers(); ArrangeSettings();
+        RefreshComputers();
     }
     private void ShowMountedSettings()
     {
         if (offlineSettings) return;
         offlineMessage.Visibility = Visibility.Collapsed; offlineActions.Visibility = Visibility.Collapsed;
-        settingsPane.Visibility = mountedSettings == null ? Visibility.Collapsed : Visibility.Visible;
-        if (mountedSettings != null) LocalSettings.SetPresentation(Registration, false, mountedSettings.Group);
-        ArrangeSettings();
-    }
-    private void ArrangeSettings()
-    {
-        if (closed) return;
-        // Keep the WebView at (0,0): existing native drag coordinates stay valid.
-        var shown = settingsPane.Visibility == Visibility.Visible;
-        var stacked = shown && !offlineSettings && layout.ActualWidth < 960;
-        layout.ColumnDefinitions[1].Width = shown && !offlineSettings && !stacked ? new GridLength(360) : new GridLength(0);
-        layout.RowDefinitions[1].Height = stacked ? new GridLength(Math.Min(280, layout.ActualHeight * .45)) : new GridLength(0);
-        Grid.SetColumn(settingsPane, offlineSettings || stacked ? 0 : 1);
-        Grid.SetRow(settingsPane, stacked ? 1 : 0);
-        // Caption buttons remain above native content in side-by-side mode.
-        settingsPane.Padding = shown && !offlineSettings && !stacked && chrome.Integrated
-            ? new Thickness(0, Math.Max(36, SystemParameters.CaptionHeight), 0, 0) : new Thickness(0);
+        settingsPane.Visibility = Visibility.Collapsed;
+        if (mountedSettings != null) LocalSettings.ShowSection(mountedSettings.Group);
+        else settings?.Hide();
     }
     internal async Task ReconnectSettings()
     {
@@ -480,7 +453,6 @@ internal sealed class WorkspaceWindow : Window
         Title = (selected?.Label ?? Registration?.Label ?? "Settings") + " — Amplifier";
         if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
             && owner.LocalObservation is { Ready: false }) { ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General); return; }
-        start.IsEnabled = owner.CanChangeLocal("start");
         reconnect.IsEnabled = !owner.Preview && Registration != null && (current == null || current.CanReconnect);
         computers.Items.Clear();
         foreach (var computer in owner.Preferences.Services)
@@ -601,6 +573,8 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
             using (var reader = new StreamReader(source))
                 await core.AddScriptToExecuteOnDocumentCreatedAsync($"({await reader.ReadToEndAsync()})({JsonSerializer.Serialize(endpoint.ToString())});");
             if (disposed) return;
+            await SettingsContent.Install(core, endpoint.Origin);
+            if (disposed) return;
             // Composition avoids child-HWND airspace above the native caption buttons.
             // The bounded layout supplies hit tests; do not also enable engine dragging.
             core.Settings.IsNonClientRegionSupportEnabled = false;
@@ -637,7 +611,16 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                 if (restartRequest != null && !RestartDocumentCurrent) InvalidateViewRestart();
             };
             // CoreWebView2's event is top-level only. No frame message receivers or host objects.
-            core.WebMessageReceived += (_, e) => { if (!ReceiveRestart(e)) ReceivePresentation(e); };
+            core.WebMessageReceived += (_, e) =>
+            {
+                if (SettingsContent.IsSettings(e.WebMessageAsJson))
+                {
+                    var navigation = chatNavigation;
+                    window.LocalSettings.Receive(core, e, endpoint.Origin, () => !disposed && window.IsCurrent(this)
+                        && !window.OfflineSettings && RegistrationCurrent && navigation == chatNavigation && pendingEntry == null);
+                }
+                else if (!ReceiveRestart(e)) ReceivePresentation(e);
+            };
             core.DOMContentLoaded += async (_, _) => { documentReady = true; RefreshPresentation(); await BindChatDocument(); };
             core.NewWindowRequested += (_, e) =>
             {

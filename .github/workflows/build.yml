@@ -40,6 +40,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r scripts/requirements.txt
+      - run: python scripts/prepare-settings.py
       - run: python scripts/prepare-artwork.py
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
       - run: dotnet publish src/Amplifier.Windows/Amplifier.Windows.csproj -c Release -r win-x64 --self-contained true -o .artifacts/preview-win-x64

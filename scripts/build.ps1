@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 python -m pip install -r scripts/requirements.txt
 if ($LASTEXITCODE) { throw 'Artwork dependencies failed' }
+python scripts/prepare-settings.py
+if ($LASTEXITCODE) { throw 'Shared Settings preparation failed' }
 python scripts/prepare-artwork.py
 if ($LASTEXITCODE) { throw 'Artwork preparation failed' }
 dotnet run --project tests/Amplifier.Core.Tests -c Release

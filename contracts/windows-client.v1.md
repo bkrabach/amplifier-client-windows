@@ -50,7 +50,9 @@ Source implementation, physical acceptance and published delivery are distinct.
   Settings has the shared six groups in the current window. Online group
   navigation belongs to the shared client; native “This PC” controls follow only
   its actually mounted Settings group. The presentation bridge carries no setting
-  values or actions. Offline and no-host Settings keep those same native controls
+  values or actions. A separate document-bound adapter supplies local values and
+  fixed actions to the shared Settings UI. It refuses stale changes and never
+  gives remote workspaces service or update control over this PC. Offline and no-host Settings keep those same native controls
   and normal Start, Reconnect and Repair available, without starting a service on
   entry or presenting host editing as available. A Settings link captures that
   window's registration and identity rather than following a later preference.
