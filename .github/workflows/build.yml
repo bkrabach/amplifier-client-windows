@@ -40,7 +40,28 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r scripts/requirements.txt
-      - run: python scripts/prepare-settings.py
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: microsoft/amplifier-client-web
+          ref: ce2cbe54b2c0b25f6686e4f63697e75e648fef82
+          path: .artifacts/web-client
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pair the offline Settings candidate with the workspace
+        working-directory: .artifacts/web-client
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = ce2cbe54b2c0b25f6686e4f63697e75e648fef82
+          npm ci
+          npm run prepare:inputs
+          npm run build
+          mkdir -p ../Settings/assets/native-settings
+          cp dist/native-settings.html ../Settings/
+          cp dist/assets/native-settings/native-settings.{css,js} ../Settings/assets/native-settings/
+          sha256sum ../Settings/native-settings.html ../Settings/assets/native-settings/native-settings.{css,js}
       - run: python scripts/prepare-artwork.py
       - run: dotnet run --project tests/Amplifier.Core.Tests -c Release
       - run: dotnet publish src/Amplifier.Windows/Amplifier.Windows.csproj -c Release -r win-x64 --self-contained true -o .artifacts/preview-win-x64

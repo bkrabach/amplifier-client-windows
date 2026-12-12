@@ -347,6 +347,17 @@ internal static class WorkspaceChecks
                 if (section == WorkspaceSettingsSection.Appearance)
                 {
                     await UntilScript(offline, "!!document.querySelector('.a-native-settings-block')", "true");
+                    await UntilScript(offline, "document.querySelector('select[aria-label=\"Notice size\"]')?.options.length", "3");
+                    await offline.ExecuteScriptAsync("""
+                        const size = document.querySelector('select[aria-label="Notice size"]');
+                        const oldSize = size.value;
+                        size.value = oldSize === 'large' ? 'compact' : 'large';
+                        window.expectedNoticeSize = size.value;
+                        size.dispatchEvent(new Event('change', {bubbles:true}));
+                        """);
+                    await UntilScript(offline, "document.querySelector('select[aria-label=\"Notice size\"]').value === expectedNoticeSize && !document.querySelector('select[aria-label=\"Notice size\"]').disabled", "true");
+                    var expectedSize = await offline.ExecuteScriptAsync("expectedNoticeSize");
+                    await Until(() => JsonSerializer.Serialize(owner.Preferences.NoticeSize.ToString().ToLowerInvariant()) == expectedSize);
                     await offline.ExecuteScriptAsync("""
                         (async () => {
                           const api = window.amplifierSettings;
