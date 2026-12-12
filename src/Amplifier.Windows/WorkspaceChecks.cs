@@ -86,6 +86,8 @@ internal static class WorkspaceChecks
         {
             owner = new ClientController(state, localService: local);
             Require(owner.Preferences.HideTempo, "New user Tempo must be hidden.");
+            Require(SettingsContent.Summary(new string('a', 498) + "🌍 detail") == new string('a', 498) + "…"
+                && SettingsContent.Summary(new string('a', 500)).Length == 500, "Settings summary exceeded its label limit or split a character.");
             owner.OpenSettings();
             var initialSettings = Windows().Single();
             await Until(() => initialSettings.LocalSettings.Browser?.CoreWebView2 != null);

@@ -169,6 +169,11 @@ internal sealed class SettingsContent : IDisposable
     private string DisplayName(Registration row) => !string.IsNullOrWhiteSpace(row.Name) ? row.Name :
         row.Id == owner.Preferences.LocalInstallation?.RegistrationId ? "This PC" : "Saved computer " + (owner.Preferences.Services.IndexOf(row) + 1);
 
+    // The shared page accepts labels up to 500 characters. A long update
+    // detail must not make every Settings group unavailable.
+    internal static string Summary(string text) => text.Length <= 500 ? text :
+        text[..(char.IsHighSurrogate(text[498]) ? 498 : 499)] + "…";
+
     private object Read()
     {
         var p = owner.Preferences;
@@ -199,7 +204,7 @@ internal sealed class SettingsContent : IDisposable
                 canStart = local && owner.CanChangeLocal("start"), canStop = local && owner.CanChangeLocal("stop"),
                 canRestart = local && owner.CanChangeLocal("restart"), canRepair = local && !owner.Preview
             },
-            updates = new { summary = local ? owner.NativeUpdateStatus : "Open this PC’s workspace to update this installation.",
+            updates = new { summary = local ? Summary(owner.NativeUpdateStatus) : "Open this PC’s workspace to update this installation.",
                 canCheck = local && owner.CanCheckNative, canUpdate = local && (owner.CanUpdateNative || owner.CanFinishNative),
                 canFinish = local && owner.CanFinishNative }
         };
@@ -253,7 +258,8 @@ internal sealed class SettingsContent : IDisposable
             var row = p.Services.Single(x => x.Id == args.GetProperty("id").GetString());
             switch (action)
             {
-                case "connection-open" when Local || row.Id != p.LocalInstallation?.RegistrationId:
+                case "connection-open":
+                    if (!local && row.Id == p.LocalInstallation?.RegistrationId && !ConfirmOpenLocal(row.Id)) return;
                     if (window.OfflineSettings && row.Id == window.RegistrationId) await window.ReconnectSettings();
                     else owner.OpenComputer(row.Id);
                     return;
@@ -272,7 +278,9 @@ internal sealed class SettingsContent : IDisposable
         switch (action)
         {
             case "connection-add" when Section == WorkspaceSettingsSection.Computers: Edit(null); return;
-            case "connection-local" when Section == WorkspaceSettingsSection.Computers: await owner.UseThisPC(); return;
+            case "connection-local" when Section == WorkspaceSettingsSection.Computers:
+                if (!local && p.LocalInstallation is { } installed && !ConfirmOpenLocal(installed.RegistrationId)) return;
+                await owner.UseThisPC(); return;
             case "repair" when local && Section == WorkspaceSettingsSection.Updates: owner.OpenRepairGuide(); return;
             case "update-check" when local && Section == WorkspaceSettingsSection.Updates && owner.CanCheckNative:
                 await owner.RunNativeCommand("updates.check"); return;
@@ -284,6 +292,17 @@ internal sealed class SettingsContent : IDisposable
                 && owner.CanChangeLocal(action[8..]): owner.RequestLocalAction(action[8..]); return;
             default: throw new ArgumentException();
         }
+    }
+
+    // Opening a saved local workspace may start the service. A remote
+    // document alone cannot consent to that transition.
+    private bool ConfirmOpenLocal(string id)
+    {
+        var before = revision;
+        if (MessageBox.Show(window, "Open Amplifier on this PC? This may start its service.", "Amplifier",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
+        Read();
+        return !closed && current != null && before == revision && owner.Preferences.LocalInstallation?.RegistrationId == id;
     }
 
     private void Edit(Registration? saved)
