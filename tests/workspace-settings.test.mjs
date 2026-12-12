@@ -62,3 +62,19 @@ test('leaving the document cancels pending replies and never replays an action',
   assert.equal((await read).revision,2);
   assert.equal(messages.length,2);
 });
+
+test('a retained workspace refreshes exactly once on return and ignores the previous visit', async () => {
+  const {context, events, api, reply, messages} = page();
+  let refreshes = 0;
+  events.addEventListener('amplifier-settings-changed', () => refreshes++);
+  const old = api.read();
+  context.amplifierWindow = null;
+  events.dispatchEvent(new Event('amplifier-window-changed'));
+  await assert.rejects(old, /Settings closed/);
+  context.amplifierWindow = {};
+  events.dispatchEvent(new Event('amplifier-window-changed'));
+  events.dispatchEvent(new Event('amplifier-window-changed'));
+  reply({...messages[0],changed:true});
+  assert.equal(refreshes,1);
+  assert.equal(messages.length,1);
+});

@@ -31,6 +31,16 @@
     version:1, read:() => send('read', {}), perform:(action,args) => send(action,args)
   })});
   // A retained workspace may return without remounting its Settings page.
+  let suspended = false;
+  addEventListener('amplifier-window-changed', () => {
+    if (!window.amplifierWindow) {
+      suspended = true;
+      reset();
+    } else if (suspended) {
+      suspended = false;
+      dispatchEvent(new Event('amplifier-settings-changed'));
+    }
+  });
   addEventListener('pageshow', event => {
     if (event.persisted) dispatchEvent(new Event('amplifier-settings-changed'));
   });
