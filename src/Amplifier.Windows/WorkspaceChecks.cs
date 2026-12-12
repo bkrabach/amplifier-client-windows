@@ -28,10 +28,12 @@ internal static class WorkspaceChecks
         var end = DateTime.UtcNow.AddSeconds(30);
         while (!complete()) { if (DateTime.UtcNow > end) throw new TimeoutException("Workspace check timed out: " + condition); await Task.Delay(50); }
     }
-    private static async Task UntilScript(WorkspaceBrowser browser, string script, string expected)
+    private static Task UntilScript(WorkspaceBrowser browser, string script, string expected)
+        => UntilScript(browser.CoreWebView2, script, expected);
+    private static async Task UntilScript(Microsoft.Web.WebView2.Core.CoreWebView2 core, string script, string expected)
     {
         var end = DateTime.UtcNow.AddSeconds(30);
-        while (await browser.CoreWebView2.ExecuteScriptAsync(script) != expected)
+        while (await core.ExecuteScriptAsync(script) != expected)
         { if (DateTime.UtcNow > end) throw new TimeoutException("Native header state did not settle: " + script); await Task.Delay(50); }
     }
     private static T? Descendant<T>(DependencyObject node, bool visibleOnly = true, Func<T, bool>? predicate = null) where T : DependencyObject
@@ -84,11 +86,16 @@ internal static class WorkspaceChecks
         {
             owner = new ClientController(state, localService: local);
             Require(owner.Preferences.HideTempo, "New user Tempo must be hidden.");
+            Require(SettingsContent.Summary(new string('a', 498) + "🌍 detail") == new string('a', 498) + "…"
+                && SettingsContent.Summary(new string('a', 500)).Length == 500, "Settings summary exceeded its label limit or split a character.");
             owner.OpenSettings();
             var initialSettings = Windows().Single();
+            await Until(() => initialSettings.LocalSettings.Browser?.CoreWebView2 != null);
+            await UntilScript(initialSettings.LocalSettings.Browser!.CoreWebView2,
+                "document.querySelectorAll('[data-settings-section]').length", "6");
             Require(initialSettings.Empty && initialSettings.OfflineSettings && initialSettings.ShowingLocalSettings
                 && Descendant<WorkspaceBrowser>(initialSettings, visibleOnly: false) == null
-                && initialSettings.LocalSettings.GroupChooser.Items.Count == 6 && local.Changes == 0 && local.Observations == 0,
+                && local.Changes == 0 && local.Observations == 0,
                 "No-host Settings created a browser, started a service or lost its native groups.");
             owner.OpenSettings(); Require(Windows().Length == 1, "Repeated no-host Settings created another window.");
             initialSettings.Close();
@@ -328,17 +335,45 @@ internal static class WorkspaceChecks
             local.State = "stopped"; await owner.CheckLocalStatus();
             owner.OpenSettings();
             var settingsWindow = Windows().Single(); var settings = settingsWindow.LocalSettings;
-            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && settings.Offline
+            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && settingsWindow.HasSeparatePane
                 && Descendant<WorkspaceBrowser>(settingsWindow, visibleOnly: false) == null,
                 "Stopped Settings created a host view or lost its native-only surface.");
-            Require(settings.GroupChooser.Items.Cast<System.Windows.Controls.ComboBoxItem>()
-                .Select(x => (string)x.Content).SequenceEqual(Enum.GetValues<WorkspaceSettingsSection>().Select(WorkspacePolicy.SettingsTitle)),
-                "Offline Settings lost its six groups.");
+            await Until(() => settings.Browser?.CoreWebView2 != null);
+            var offline = settings.Browser!.CoreWebView2;
+            await UntilScript(offline, "document.querySelectorAll('[data-settings-section]').length", "6");
             foreach (var section in Enum.GetValues<WorkspaceSettingsSection>())
             {
-                settings.GroupChooser.SelectedItem = settings.GroupChooser.Items.Cast<System.Windows.Controls.ComboBoxItem>()
-                    .Single(item => (WorkspaceSettingsSection)item.Tag == section);
-                Require(settings.Section == section, "Offline group navigation lost its native controls.");
+                var group = section.ToString().ToLowerInvariant();
+                await offline.ExecuteScriptAsync($"document.querySelector('[data-settings-section={group}]').click()");
+                await Until(() => settings.Section == section);
+                if (section == WorkspaceSettingsSection.Appearance)
+                {
+                    await UntilScript(offline, "!!document.querySelector('.a-native-settings-block')", "true");
+                    await UntilScript(offline, "document.querySelector('select[aria-label=\"Notice size\"]')?.options.length", "3");
+                    await offline.ExecuteScriptAsync("""
+                        const size = document.querySelector('select[aria-label="Notice size"]');
+                        const oldSize = size.value;
+                        size.value = oldSize === 'large' ? 'compact' : 'large';
+                        window.expectedNoticeSize = size.value;
+                        size.dispatchEvent(new Event('change', {bubbles:true}));
+                        """);
+                    await UntilScript(offline, "document.querySelector('select[aria-label=\"Notice size\"]').value === expectedNoticeSize && !document.querySelector('select[aria-label=\"Notice size\"]').disabled", "true");
+                    var expectedSize = await offline.ExecuteScriptAsync("expectedNoticeSize");
+                    await Until(() => JsonSerializer.Serialize(owner.Preferences.NoticeSize.ToString().ToLowerInvariant()) == expectedSize);
+                    await offline.ExecuteScriptAsync("""
+                        (async () => {
+                          const api = window.amplifierSettings;
+                          const before = await api.read();
+                          const key = 'tempoOngoingWork', value = !before.preferences[key];
+                          const args = {revision:before.revision, key, value};
+                          const after = await api.perform('preference', args);
+                          const refused = await api.perform('preference', args).then(()=>false,()=>true);
+                          await api.perform('preference', {...args, revision:after.revision, value:!value});
+                          window.settingsPreferenceChecked = refused && after.preferences[key] === value;
+                        })(); void 0
+                        """);
+                    await UntilScript(offline, "window.settingsPreferenceChecked", "true");
+                }
             }
             Require(local.Changes == 10 && owner.DesktopVersion.Length > 0 && owner.CanChangeLocal("start"),
                 "Opening stopped Settings changed the service or lost Start.");
@@ -369,6 +404,8 @@ internal static class WorkspaceChecks
                 "Local maintenance matched an origin without its current installed registration.");
             settingsWindow.OpenSettings(WorkspaceSettingsSection.Updates);
             await UntilScript(settingsView, "amplifierWindow.getState().localMaintenance", "true");
+            await settingsView.CoreWebView2.ExecuteScriptAsync("amplifierSettings.read().then(s=>window.readLocal=s.connectedHost.isLocal); void 0");
+            await UntilScript(settingsView, "window.readLocal", "true");
             Require(settings.Section == WorkspaceSettingsSection.Updates
                 && await settingsView.CoreWebView2.ExecuteScriptAsync("settingsDocument === savedSettingsDocument") == "true",
                 "Local update presentation reloaded the document or omitted its mounted native controls.");
@@ -1056,8 +1093,17 @@ internal static class WorkspaceChecks
             Require(Windows().Length == originals.Count && ReferenceEquals(await Ready(work), workView)
                 && work.RegistrationId == first.Id && work.ChatWorkspace
                 && await workView.CoreWebView2.ExecuteScriptAsync("documentMarker === savedMarker && unsentDraft === 'second draft'") == "true"
-                && work.LocalSettings.GroupChooser.Visibility == Visibility.Collapsed,
+                && !work.HasSeparatePane,
                 "Settings replaced the window/document/draft, changed computer or added online group navigation.");
+            await workView.CoreWebView2.ExecuteScriptAsync("""
+                (async () => {
+                  const api = window.amplifierSettings, state = await api.read();
+                  window.remoteChecked = !state.connectedHost.isLocal && !state.localService.canStop
+                    && !state.updates.canCheck && !JSON.stringify(state).includes(location.origin)
+                    && await api.perform('service-stop', {revision:state.revision}).then(()=>false,()=>true);
+                })(); void 0
+                """);
+            await UntilScript(workView, "window.remoteChecked", "true");
             await workView.CoreWebView2.ExecuteScriptAsync("window.rejectNavigation = true;");
             work.OpenSettings(WorkspaceSettingsSection.Privacy);
             await UntilScript(workView, "window.lastRequestedSettings", "\"privacy\"");
@@ -1071,15 +1117,11 @@ internal static class WorkspaceChecks
             await Until(() => work.ShowingLocalSettings && work.LocalSettings.Section == null);
             var savedWidth = work.Width; var savedHeight = work.Height;
             work.Width = 600; work.Height = 600;
-            await Until(() => work.StackedSettings && work.LocalSettings.ActualWidth > 0);
-            var localBounds = work.LocalSettings.TransformToAncestor((Visual)work.Content)
-                .TransformBounds(new Rect(work.LocalSettings.RenderSize));
-            var contentSize = ((FrameworkElement)work.Content).RenderSize;
-            Require(localBounds.Left >= 0 && localBounds.Top >= 0 && localBounds.Right <= contentSize.Width + 1
-                && localBounds.Bottom <= contentSize.Height + 1 && work.LocalSettings.GroupChooser.Visibility == Visibility.Collapsed,
-                "Narrow Settings escaped the current window or added a second online chooser.");
+            await Until(() => workView.ActualWidth > 0 && workView.ActualWidth <= 600);
+            Require(!work.HasSeparatePane && workView.ActualWidth >= ((FrameworkElement)work.Content).ActualWidth - 2,
+                "Narrow Settings lost the shared client or added another pane.");
             work.Width = Math.Max(1100, savedWidth); work.Height = savedHeight;
-            await Until(() => !work.StackedSettings);
+            await Until(() => NativeCaption(work));
             Require(NativeCaption(work), "Settings covered the native maximize caption control.");
             await workView.CoreWebView2.ExecuteScriptAsync("window.settingsGroup = 'appearance'; header();");
             await Until(() => work.LocalSettings.Section == WorkspaceSettingsSection.Appearance);

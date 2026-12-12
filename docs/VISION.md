@@ -26,8 +26,8 @@ One Settings surface groups General, AI & tools, Computers & connections,
 Appearance & notifications, Updates & repair, and Privacy & data. Desktop choices
 remain usable without a running host. Online, the shared client owns group
 navigation and host editors for the current named computer. Matching native
-preferences appear alongside them under “This PC”; they are never host values.
-Offline or before choosing a computer, the same window offers the six native
+preferences appear in the same groups under “On this PC”; they are never host values.
+Offline or before choosing a computer, the same window offers the same six
 groups and Start, Reconnect or Repair through their existing owners. Opening
 Settings never starts a service. Other windows and drafts are preserved. Tray service
 status and Start, Stop and Restart refer only to the explicitly bound local

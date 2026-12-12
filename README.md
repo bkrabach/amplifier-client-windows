@@ -16,12 +16,12 @@ and draft. **Amplifier → New window** opens a separate window. Closing a
 window leaves the app running; use **Quit Amplifier** to exit.
 
 If Amplifier is already installed locally, choose **Settings → Computers → Use this
-PC** once. The app then starts that service when needed and asks before stopping it
+computer** once. The app then starts that service when needed and asks before stopping it
 on Quit. Remote computers keep running. Existing sign-in startup preferences stay
 with the installed service.
 
 Tempo starts hidden for new users. Enable its connection from **Settings → Computers
-→ More → Enable Tempo**, then choose **Show Tempo** in the tray menu. Existing
+→ Connection options → Connect Tempo**, then choose **Show Tempo** in the tray menu. Existing
 preferences and saved replies are retained.
 
 ## Design and development
