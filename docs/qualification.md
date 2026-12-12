@@ -6,7 +6,9 @@ claim against the tested source/artifact; Mac qualification does not transfer.
 ## Reproducible local checks
 
 .NET SDK is pinned in global.json. Python 3.13 and the exact Pillow version in
-scripts/requirements.txt prepare lossless APNG frames.
+scripts/requirements.txt prepare lossless APNG frames. Git and Node 22 with npm build the
+pinned web client’s offline Settings entry in a temporary folder. No developer
+tools or network fetch are needed to open the bundled page.
 
 ```powershell
 ./scripts/build.ps1

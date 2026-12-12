@@ -1,45 +1,43 @@
-"""Stage only the three shared offline Settings assets from the published app."""
-import argparse
-import hashlib
-import io
-import json
+"""Build the shared offline Settings entry from one public client revision."""
+from hashlib import sha256
+import os
 from pathlib import Path
-from urllib.request import urlopen
-from zipfile import ZipFile
+from shutil import which
+from subprocess import run
+from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
-FILES = ('native-settings.html', 'assets/native-settings/native-settings.js',
-         'assets/native-settings/native-settings.css')
+CLIENT = 'https://github.com/microsoft/amplifier-client-web.git'
+REVISION = 'ce2cbe54b2c0b25f6686e4f63697e75e648fef82'
+OUTPUT = Path(__file__).resolve().parents[1] / '.artifacts' / 'Settings'
+ASSETS = {
+    'native-settings.html': 'b8dde4a6e4e63d6365847e080c18794e9986ab6a7f69541b740e7b34aa4063a0',
+    'assets/native-settings/native-settings.css': '456df98df413d99f72e0c6848f9debb7fa08894184b4188599eafd52b2af4d9c',
+    'assets/native-settings/native-settings.js': '04773b26dfe397efa3f2de17f2ce03f09a05dc975b85ac5374b6bcdee5263627',
+}
 
 
-def stage(wheel, pin, output):
-    if hashlib.sha256(wheel).hexdigest() != pin['sha256']:
-        raise ValueError('Application wheel differs from the selected release')
-    with ZipFile(io.BytesIO(wheel)) as archive:
-        prefix = 'amplifier_web/static/'
-        receipt = json.loads(archive.read(prefix + 'client-component.json'))
-        if receipt['source']['revision'] != pin['clientRevision']:
-            raise ValueError('Selected shared client differs')
-        for name in FILES:
-            data = archive.read(prefix + name)
-            if hashlib.sha256(data).hexdigest() != receipt['assets'][name]['sha256']:
-                raise ValueError('Shared Settings asset differs')
-            target = output / name
+def build():
+    npm = which('npm.cmd' if os.name == 'nt' else 'npm')
+    if not npm:
+        raise SystemExit('Install Node 22 with npm to build the shared Settings page.')
+    with TemporaryDirectory(prefix='amplifier-settings-') as directory:
+        def checked(*args):
+            run(args, cwd=directory, check=True)
+
+        checked('git', 'init', '--quiet')
+        checked('git', 'fetch', '--depth=1', CLIENT, REVISION)
+        checked('git', 'checkout', '--detach', REVISION)
+        checked(npm, 'ci')
+        checked(npm, 'run', 'prepare:inputs')
+        checked(npm, 'run', 'build')
+        files = {name: (Path(directory) / 'dist' / name).read_bytes() for name in ASSETS}
+        if {name: sha256(data).hexdigest() for name, data in files.items()} != ASSETS:
+            raise SystemExit('The shared Settings build differs from the selected client.')
+        for name, data in files.items():
+            target = OUTPUT / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--wheel', type=Path)
-    args = parser.parse_args()
-    pin = json.loads((ROOT / 'shared-settings.source.json').read_text())
-    version = pin['version']
-    url = ('https://github.com/microsoft/amplifier-unified/releases/download/'
-           f'v{version}/amplifier_unified-{version}-py3-none-any.whl')
-    if args.wheel:
-        wheel = args.wheel.read_bytes()
-    else:
-        with urlopen(url, timeout=120) as response:
-            wheel = response.read()
-    stage(wheel, pin, ROOT / '.artifacts' / 'Settings')
+    build()

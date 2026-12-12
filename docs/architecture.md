@@ -276,9 +276,9 @@ navigation takes effect; only a current mounted-group report selects native
 content. Windows supplies a separate, document-bound `amplifierSettings`
 adapter. The shared client renders desktop and host controls together. Offline
 the same window serves the shared client’s native-settings page from a dedicated
-WebView2 virtual host. The build extracts only the HTML, script and stylesheet
-from the selected application wheel after checking its digest, client revision
-and asset hashes. There is no host request or second editable copy of host state.
+WebView2 virtual host. The Windows build checks out the pinned public web client, runs its
+locked npm and branding preparation, then copies only the shared HTML, script
+and stylesheet after verifying their hashes. There is no host request or second editable copy of host state.
 
 Only the active top-level document at the captured origin and path can exchange
 Settings messages. A document identifier correlates replies. Every action also
