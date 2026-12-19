@@ -266,7 +266,19 @@ preferences; it does not call that earlier action successful. If the current ser
 is stopped after an uncertain operation, ordinary opening offers Start rather than
 starting automatically. No second command, task or recovery journal is created.
 Tray opening and native Settings request bounded read-only status rather than
-starting a polling worker.
+starting a polling worker. Concurrent passive checks, Offline Settings Reconnect,
+and opening the bound local computer coalesce onto an in-flight passive status
+check (without relaxing the exclusive fence on an active Start/Stop/Restart
+command). If a passive check fails or leaves status unavailable, opening performs
+one fresh bounded observation and surfaces an actionable modeless recovery dialog
+(**Retry / Reconnect** / **Open Settings** / **Close**). The tray also offers
+an observe-only **Retry / Reconnect** action that re-probes current readiness,
+reconnects an existing Offline Settings window when permitted, or brings forward
+a healthy workspace without reloading its document or auto-starting a stopped
+service. Optional cooperative idle-refresh on binary/host generation drift is
+deferred to a follow-up so any future idle relaunch integrates with the existing
+host-coordinated `FinishNative` / `NativeUpdatePipe` handoff rather than adding a
+second restart path.
 
 Settings uses the six shared groups and ordinary `?settings` host destinations
 through the existing URL-only LaunchQueue, never another editor window or reload.
