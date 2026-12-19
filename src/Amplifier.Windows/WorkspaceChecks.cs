@@ -1270,7 +1270,7 @@ internal static class WorkspaceChecks
             local.PendingChange = null;
 
             // 4. Tray Retry / Reconnect is observe-only: never auto-starts a stopped service.
-            var prompts = new List<string>();
+            var prompts = new System.Collections.Generic.List<string>();
             owner.RecoveryPrompt = message => { prompts.Add(message); return Task.FromResult(LocalRecoveryChoice.Close); };
             changesBefore = local.Changes;
             await owner.RetryLocalConnection();
