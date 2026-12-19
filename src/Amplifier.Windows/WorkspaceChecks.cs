@@ -107,6 +107,7 @@ internal static class WorkspaceChecks
             Require(Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(60, 15))) == 1,
                 "Interactive web header was treated as draggable native caption.");
             Require(NativeCaption(firstWindow), "The native maximize caption region was lost.");
+            await CaptionVisuals(firstWindow, firstView, resultDirectory);
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.amplifierWindow.getState().computerName") == "\"First account\"", "Native header lost its captured computer.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("amplifierWindow.version === 3 && amplifierWindow.getState().localMaintenance === false") == "true",
                 "A remote workspace claimed this PC's update controls.");
@@ -230,6 +231,7 @@ internal static class WorkspaceChecks
                 && Windows().Length == windowCount && currentWindow.RegistrationId == currentComputer,
                 "Warm activation checked or started the preferred local service.");
             owner.Prefer(owner.Preferences.Services.Single(x => x.Id == preferred));
+            await StartupVisuals(owner, local, managed, resultDirectory);
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
             var localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
@@ -560,6 +562,121 @@ internal static class WorkspaceChecks
             return restored;
         }
         catch { restored.Dispose(); throw; }
+    }
+    private static void Capture(Window window, string directory, string name)
+    {
+        window.UpdateLayout();
+        DwmFlush();
+        var hwnd = new WindowInteropHelper(window).Handle;
+        Require(GetWindowRect(hwnd, out var bounds), "Could not measure the synthetic window.");
+        using var bitmap = new System.Drawing.Bitmap(bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+        using var graphics = System.Drawing.Graphics.FromImage(bitmap);
+        graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bitmap.Size);
+        bitmap.Save(Path.Combine(directory, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+    }
+    private static async Task CaptionVisuals(WorkspaceWindow window, WorkspaceBrowser view, string directory)
+    {
+        GetCursorPos(out var previousCursor);
+        try
+        {
+        foreach (var dark in new[] { false, true })
+        foreach (var maximized in new[] { false, true })
+        {
+            window.WindowState = maximized ? WindowState.Maximized : WindowState.Normal;
+            window.BringForward();
+            await view.CoreWebView2.ExecuteScriptAsync(dark
+                ? "window.headerBackground='#202020'; document.body.style.background='#202020'; document.body.style.color='white'; header()"
+                : "window.headerBackground='#F3F3F3'; document.body.style.background='#F3F3F3'; document.body.style.color='black'; header()");
+            await Until(() => window.IntegratedHeader);
+            await Task.Delay(200); // Let DWM present pixels; not a product progress timer.
+            var caption = Descendant<CaptionButtons>(window) ?? throw new InvalidDataException("Caption visual is missing.");
+            Require(caption.Bounds.Width >= 120 && caption.Bounds.Height == 36,
+                "Visible caption strip was not laid out.");
+            var area = caption.Bounds;
+            for (var i = 0; i < 3; i++)
+                Require(Hit(window, caption.PointToScreen(new Point(area.Left + area.Width * (i + .5) / 3, area.Top + 18)))
+                    == (i == 0 ? 8 : i == 1 ? 9 : 20), "Caption pixels and native hit targets disagree.");
+            var prefix = "caption-" + (dark ? "dark-" : "light-") + (maximized ? "maximized" : "restored");
+            Capture(window, directory, prefix);
+            var close = caption.PointToScreen(new Point(area.Right - area.Width / 6, 18));
+            SetCursorPos((int)close.X, (int)close.Y); await Task.Delay(250);
+            Capture(window, directory, prefix + "-close-hover");
+            mouse_event(0x2, 0, 0, 0, 0); await Task.Delay(100);
+            Capture(window, directory, prefix + "-close-pressed");
+            // Leave the target before release; do not close the test window.
+            var center = caption.PointToScreen(new Point(100, 100));
+            SetCursorPos((int)center.X, (int)center.Y); mouse_event(0x4, 0, 0, 0, 0);
+            Require(await view.CoreWebView2.ExecuteScriptAsync("amplifierWindow.getState().rect.height") == "36",
+                "Reported header height differs from caption pixels.");
+        }
+        window.WindowState = WindowState.Normal;
+        await view.CoreWebView2.ExecuteScriptAsync("window.headerBackground='#18202A'; header()");
+        await Task.Delay(100);
+        var controls = Descendant<CaptionButtons>(window)!;
+        var maximize = controls.PointToScreen(new Point(controls.Bounds.Left + controls.Bounds.Width / 2, 18));
+        SetCursorPos((int)maximize.X, (int)maximize.Y); await Task.Delay(1500);
+        Capture(window, directory, "caption-snap-hover");
+        mouse_event(0x2, 0, 0, 0, 0); mouse_event(0x4, 0, 0, 0, 0);
+        await Until(() => window.WindowState == WindowState.Maximized);
+        Capture(window, directory, "caption-click-maximized");
+        var minimize = controls.PointToScreen(new Point(controls.Bounds.Left + controls.Bounds.Width / 6, 18));
+        SetCursorPos((int)minimize.X, (int)minimize.Y);
+        mouse_event(0x2, 0, 0, 0, 0); mouse_event(0x4, 0, 0, 0, 0);
+        await Until(() => window.WindowState == WindowState.Minimized);
+        window.WindowState = WindowState.Normal; window.BringForward();
+        }
+        finally { mouse_event(0x4, 0, 0, 0, 0); SetCursorPos(previousCursor.X, previousCursor.Y); }
+    }
+    private static async Task StartupVisuals(ClientController owner, SyntheticInstalledService local,
+        LocalInstallation managed, string directory)
+    {
+        var selected = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+        var before = Windows();
+        var previousFinish = owner.Preferences.Finish;
+        // Block a read, not a command. Cold/reopen must paint before this resolves.
+        foreach (var reopen in new[] { false, true })
+        {
+            owner.Preferences.Finish = reopen ? "dark" : "clear";
+            local.PendingObservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startingCaptured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveFirstFrame()
+            {
+                var opening = Windows().Single(x => !before.Contains(x));
+                opening.StartupPainted += () => {
+                    Require(opening.StartupState == StartupStage.Starting, "Service observation preceded the first Starting frame.");
+                    startingCaptured.TrySetResult();
+                };
+            }
+            if (!reopen) { owner.OpenComputer(selected.Id); ObserveFirstFrame(); }
+            else
+            {
+                var name = ActivationPipe.Name(true) + ".Startup." + Guid.NewGuid().ToString("N");
+                using var pipe = new ActivationPipe(name, command => Application.Current.Dispatcher.InvokeAsync(async () => {
+                    await owner.ActivateNative(command); ObserveFirstFrame();
+                }).Task.Unwrap());
+                await ActivationPipe.Forward(name, new(new(selected.Id)));
+            }
+            var window = Windows().Single(x => !before.Contains(x));
+            Require(window.IsVisible && window.StartupState is StartupStage.Starting or StartupStage.ConnectingLocal,
+                "Launch waited for the service before showing Starting Amplifier.");
+            await startingCaptured.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(200);
+            Require(window.StartupState == StartupStage.ConnectingLocal, "The real observation milestone was not displayed.");
+            Capture(window, directory, reopen ? "startup-reopen-starting" : "startup-cold-starting");
+            Capture(window, directory, reopen ? "startup-reopen-connecting" : "startup-cold-connecting");
+            var panel = Descendant<StartupPanel>(window)!;
+            panel.State.CheckElapsed(WorkspaceStartup.StallAfter);
+            panel.Advance(StartupStage.ConnectingLocal);
+            Require(panel.State.Stage == StartupStage.Stalled, "A late milestone restarted a stalled spinner.");
+            await Task.Delay(100); // Present the changed text before the physical screenshot.
+            Capture(window, directory, reopen ? "startup-reopen-stalled" : "startup-cold-stalled");
+            window.Close();
+            local.PendingObservation.SetResult(new(managed.Home, managed.Origin, "running", true));
+            local.PendingObservation = null;
+            await Task.Delay(100);
+            Require(Windows().SequenceEqual(before), "A closed startup reopened after a late observation.");
+        }
+        owner.Preferences.Finish = previousFinish;
     }
     private static async Task NativeUpdateWorkspace(ClientController owner, Registration registration,
         string state, SyntheticInstalledService local)
@@ -1563,7 +1680,7 @@ internal static class WorkspaceChecks
                           const dragRegions = state.visible && r ? [{x:r.x + 180/state.scale,y:r.y,
                             width:Math.max(1,r.width - 180/state.scale),height:r.height}] : [];
                           window.lastHeaderLayout = {version:state.version,type:'layout',revision:state.revision,
-                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A',
+                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:window.headerBackground ?? '#18202A',
                             settings:window.settingsOpen ? {group:window.settingsGroup} : null};
                           adapter.postMessage(window.lastHeaderLayout);
                         }
@@ -1603,7 +1720,12 @@ internal static class WorkspaceChecks
         catch (Exception error) when (error is OperationCanceledException or SocketException) { }
     }
     [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct CursorPoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out CursorPoint point);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, int data, nuint extra);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out NativeRect value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out NativeRect value);
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int message, nint w, nint l);
 }

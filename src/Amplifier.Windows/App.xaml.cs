@@ -44,9 +44,9 @@ public partial class App : Application
             }
             return;
         }
-        if (e.Args.SequenceEqual(new[] { "--workspace-self-test" }))
+        if (e.Args.FirstOrDefault() == "--workspace-self-test" && e.Args.Length <= 2)
         {
-            var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
+            var results = e.Args.Length == 2 ? Path.GetFullPath(e.Args[1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
             // The synthetic fixture must also retain failures raised from native
             // window callbacks outside the awaited test body. This does not handle
             // or suppress the exception, or touch normal application startup.
@@ -60,14 +60,14 @@ public partial class App : Application
         }
         if (e.Args.Contains("--self-test", StringComparer.Ordinal))
         {
-            var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
+            var results = e.Args.Length == 2 ? Path.GetFullPath(e.Args[1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
             try { InstalledUpdateChecks.CheckInputReader(); NativeChecks.Run(results);Shutdown(0); }
             catch (Exception error) { Directory.CreateDirectory(results);File.WriteAllText(Path.Combine(results, "failure.txt"), error.ToString());Shutdown(1); }
             return;
         }
         if (e.Args.Contains("--interaction-test", StringComparer.Ordinal))
         {
-            var results = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
+            var results = e.Args.Length == 2 ? Path.GetFullPath(e.Args[1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Amplifier for Windows Preview", "native-checks");
             try { await InteractionChecks.RunAsync(results);Shutdown(0); }
             catch (Exception error) { Directory.CreateDirectory(results);File.WriteAllText(Path.Combine(results,"interaction-failure.txt"),error.ToString());Shutdown(1); }
             return;

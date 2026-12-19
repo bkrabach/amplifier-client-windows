@@ -15,6 +15,15 @@ public sealed record WindowPresentationMessage(string Type, IReadOnlyList<Window
 
 public static class WindowPresentation
 {
+    /// CSS area not occupied by native caption pixels. DPI conversion happens
+    /// once at the native measurement boundary; browser zoom is independent.
+    public static WindowRect? TitleArea(double viewWidth, double viewHeight, double captionWidth, double zoom, bool fullScreen)
+    {
+        if (fullScreen || !double.IsFinite(viewWidth) || !double.IsFinite(viewHeight) || !double.IsFinite(captionWidth)
+            || !double.IsFinite(zoom) || zoom <= 0 || captionWidth <= 0 || viewWidth <= captionWidth || viewHeight < 36) return null;
+        return new(0, 0, (viewWidth - captionWidth) / zoom, 36 / zoom);
+    }
+
     public static WindowPresentationMessage? Read(string json, long revision, double width, double height, WindowRect? titleArea, int version = 1)
     {
         if (version is not (1 or 2 or 3) || json.Length > 16384 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return null;
