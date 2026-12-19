@@ -112,6 +112,8 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         return true;
     }
     public bool HasWindow(string registrationId) => windows.Any(x => x.HasWorkspace(registrationId));
+    internal WorkspaceWindow? FindOfflineWindow(string registrationId) =>
+        windows.LastOrDefault(x => x.OfflineSettings && x.HasRegistration(registrationId));
     public bool Resume()
     {
         if (Restarting) return true;
@@ -199,6 +201,7 @@ internal sealed class WorkspaceWindow : Window
     private readonly Button viewRecovery = new() { Margin = new Thickness(0, 0, 8, 8), Visibility = Visibility.Collapsed };
     private Registration? settingsContext;
     private bool offlineSettings;
+    private bool reconnecting;
     private WindowSettings? mountedSettings;
     private readonly Dictionary<string, WorkspaceView> views = new();
     private readonly ContextMenu computers = new();
@@ -378,15 +381,21 @@ internal sealed class WorkspaceWindow : Window
         if (mountedSettings != null) LocalSettings.ShowSection(mountedSettings.Group);
         else settings?.Hide();
     }
+    internal bool CanReconnect => !closed && !reconnecting && !owner.Preview && Registration != null
+        && (current == null || current.CanReconnect);
+    internal string OfflineMessageText => offlineMessage.Text;
     internal async Task ReconnectSettings()
     {
         var captured = Registration;
-        if (closed || captured == null || current is { CanReconnect: false }) return;
+        var capturedView = current;
+        if (!CanReconnect || captured == null) return;
+        reconnecting = true;
         reconnect.IsEnabled = false;
         try
         {
             await owner.CheckLocalStatus();
-            if (closed || Registration != captured || !owner.CanOpenHostSettings(captured)) return;
+            if (closed || manager.Restarting || !offlineSettings || Registration != captured || current != capturedView
+                || current is { CanReconnect: false } || !owner.CanOpenHostSettings(captured)) return;
             var target = WorkspacePolicy.SettingsDestination(captured, owner.Preferences.Services.SingleOrDefault(x => x.Id == captured.Id), LocalSettings.Section);
             offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
             if (current == null) { Present(captured); current!.OpenChat(target); }
@@ -394,7 +403,7 @@ internal sealed class WorkspaceWindow : Window
             else current.Reconnect(target);
         }
         catch (Exception error) { if (!closed) MessageBox.Show(this, error.Message, "Amplifier"); }
-        finally { if (!closed) RefreshComputers(); }
+        finally { reconnecting = false; if (!closed) RefreshComputers(); }
     }
     internal void Unavailable(WorkspaceView view)
     {
@@ -445,6 +454,16 @@ internal sealed class WorkspaceWindow : Window
         if (current == null || !views.ContainsKey(current.SessionKey)) Present(views.Values.Last().Registration);
         RefreshComputers();
     }
+    private async Task SwitchComputerWithRecoveryAsync(string computerId)
+    {
+        if (closed) return;
+        try { await owner.SwitchComputer(this, computerId); }
+        catch (LocalServiceUnavailableException error)
+        {
+            await owner.PresentLocalRecoveryAsync(error.Message, () => SwitchComputerWithRecoveryAsync(computerId));
+        }
+        catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
+    }
     private void RefreshComputers()
     {
         if (closed) return;
@@ -453,16 +472,13 @@ internal sealed class WorkspaceWindow : Window
         Title = (selected?.Label ?? Registration?.Label ?? "Settings") + " — Amplifier";
         if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
             && owner.LocalObservation is { Ready: false }) { ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General); return; }
-        reconnect.IsEnabled = !owner.Preview && Registration != null && (current == null || current.CanReconnect);
+        if (offlineSettings) offlineMessage.Text = current?.FailureMessage ?? owner.LocalStatus;
+        reconnect.IsEnabled = CanReconnect;
         computers.Items.Clear();
         foreach (var computer in owner.Preferences.Services)
         {
             var item = new MenuItem { Header = computer.Label, IsCheckable = true, IsChecked = computer.Id == RegistrationId };
-            item.Click += async (_, _) =>
-            {
-                try { await owner.SwitchComputer(this, computer.Id); }
-                catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
-            };
+            item.Click += async (_, _) => await SwitchComputerWithRecoveryAsync(computer.Id);
             computers.Items.Add(item);
         }
         computers.Items.Add(new Separator()); Item(computers, "_Manage computers…", () => OpenSettings(WorkspaceSettingsSection.Computers));
