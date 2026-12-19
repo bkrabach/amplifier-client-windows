@@ -422,7 +422,7 @@ internal static class WorkspaceChecks
                 && await settingsView.CoreWebView2.ExecuteScriptAsync("settingsDocument === savedSettingsDocument") == "true",
                 "Reconnecting a retained workspace reloaded its document or reissued private sign-in.");
             settingsWindow.Close();
-            await LocalStaleRecoveryNative(owner, local, localComputer);
+            await LocalStaleRecoveryNative(owner, local, localComputer, first);
             await ChatAdapterNative(owner, first, state);
             owner = await RestartWorkspaceNative(owner, first, other, state, local);
             await NativeUpdateWorkspace(owner, first, state, local);
@@ -1214,9 +1214,10 @@ internal static class WorkspaceChecks
         await resetView.CoreWebView2.ExecuteScriptAsync("history.replaceState(null, '', '/');");
         Require(!reset.ChatWorkspace, "Consuming a Reset URL changed the window's stable purpose.");
     }
-    private static async Task LocalStaleRecoveryNative(ClientController owner, SyntheticInstalledService local, Registration localComputer)
+    private static async Task LocalStaleRecoveryNative(ClientController owner, SyntheticInstalledService local, Registration localComputer, Registration remoteComputer)
     {
         var managed = owner.Preferences.LocalInstallation!;
+        var originalPreferred = owner.Preferences.PreferredId;
         try
         {
             // 1. Seed a stale unavailability error, then start a passive check and
@@ -1255,7 +1256,18 @@ internal static class WorkspaceChecks
             Require(await opening && local.Observations == obsBefore + 2 && owner.LocalServiceMessage == null,
                 "Failed passive observation did not recover via a fresh bounded probe.");
 
-            // 3. Exclusive mutating command disables Retry / Reconnect and blocks observations.
+            // 3. PrepareQuit waits for an in-flight passive check instead of silently no-oping.
+            pending = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingObservation = pending;
+            passive = owner.CheckLocalStatus();
+            var quitAsked = false;
+            var quitting = owner.PrepareQuit(() => { quitAsked = true; return false; });
+            pending.SetResult(new LocalServiceObservation(managed.Home, managed.Origin, "running", true));
+            local.PendingObservation = null;
+            await passive;
+            Require(!await quitting && quitAsked, "PrepareQuit silently skipped confirmation during a passive check.");
+
+            // 4. Exclusive mutating command disables Retry / Reconnect and blocks observations.
             var changesBefore = local.Changes;
             local.PendingChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var stopping = owner.RunLocalAction("stop", () => true);
@@ -1269,7 +1281,7 @@ internal static class WorkspaceChecks
             Require(await stopping && owner.CanRetryLocal, "Completing Stop did not restore Retry / Reconnect.");
             local.PendingChange = null;
 
-            // 4. Tray Retry / Reconnect is observe-only: never auto-starts a stopped service.
+            // 5. Tray Retry / Reconnect is observe-only: never auto-starts a stopped service.
             var prompts = new System.Collections.Generic.List<string>();
             owner.RecoveryPrompt = message => { prompts.Add(message); return Task.FromResult(LocalRecoveryChoice.Close); };
             changesBefore = local.Changes;
@@ -1277,7 +1289,9 @@ internal static class WorkspaceChecks
             Require(local.Changes == changesBefore && prompts.Count == 1 && Windows().Length == 0,
                 "Observe-only tray Retry started a stopped service or omitted recovery prompt.");
 
-            // 5. Failed local activation offers Retry / Reconnect and recovers into workspace.
+            // 6. Failed local activation offers Retry / Reconnect and recovers into workspace,
+            // and tray Retry on a retained local view hidden behind a remote Offline Settings view
+            // does NOT reconnect or reload the remote view.
             local.State = "running";
             local.FailNextObservationMessage = "Amplifier's service status is not available yet.";
             prompts.Clear();
@@ -1298,37 +1312,67 @@ internal static class WorkspaceChecks
             Require(local.Observations == obsBefore + 1 && local.Entries == entriesBeforeRetry
                 && await recoveredView.CoreWebView2.ExecuteScriptAsync("window.retainedRetryMarker") == "\"kept\"",
                 "Tray Retry reloaded a healthy retained workspace or skipped readiness verification.");
+            await owner.SwitchComputer(recoveredWindow, remoteComputer.Id);
+            var remoteView = await Ready(recoveredWindow);
+            await remoteView.CoreWebView2.ExecuteScriptAsync("window.remoteRetainedMarker = 'kept';");
+            recoveredWindow.Unavailable(recoveredWindow.RetainedViews.Single(v => v.Registration.Id == remoteComputer.Id));
+            Require(recoveredWindow.OfflineSettings && recoveredWindow.RegistrationId == remoteComputer.Id
+                && recoveredWindow.HasRegistration(localComputer.Id), "Remote view did not enter Offline Settings with retained local view.");
+            await owner.RetryLocalConnection();
+            Require(recoveredWindow.RegistrationId == localComputer.Id && !recoveredWindow.OfflineSettings,
+                "Tray Retry did not switch back to the retained local workspace.");
+            await owner.SwitchComputer(recoveredWindow, remoteComputer.Id);
+            Require(await remoteView.CoreWebView2.ExecuteScriptAsync("window.remoteRetainedMarker") == "\"kept\"",
+                "Tray Retry reloaded or retargeted an unrelated remote Offline Settings view.");
             recoveredWindow.Close();
 
-            // 6. Recovery prompt Open Settings opens Offline Settings, and concurrent
-            // ReconnectSettings coalesces with an in-flight passive check and updates offlineMessage.
+            // 7. Recovery prompt Open Settings targets the local installation even when a remote
+            // workspace is active and preferred, leaving the remote document intact and issuing no Start.
+            owner.Prefer(remoteComputer);
+            await owner.ActivateAsync(new(remoteComputer.Id));
+            var activeRemote = Windows().Single();
+            var activeRemoteView = await Ready(activeRemote);
+            await activeRemoteView.CoreWebView2.ExecuteScriptAsync("window.activeRemoteMarker = 'intact';");
             local.FailNextObservationMessage = "Amplifier's service status is not available yet.";
             prompts.Clear();
+            changesBefore = local.Changes;
             owner.RecoveryPrompt = message => { prompts.Add(message); return Task.FromResult(LocalRecoveryChoice.OpenSettings); };
             await owner.ActivateAsync(new(localComputer.Id));
-            Require(prompts.Count == 1 && Windows().Length == 1 && Windows().Single().OfflineSettings,
-                "Recovery prompt Open Settings did not open Offline Settings.");
-            var offlineWindow = Windows().Single();
+            Require(prompts.Count == 1 && Windows().Length == 2 && local.Changes == changesBefore
+                && !activeRemote.OfflineSettings && activeRemote.RegistrationId == remoteComputer.Id
+                && await activeRemoteView.CoreWebView2.ExecuteScriptAsync("window.activeRemoteMarker") == "\"intact\"",
+                "Local recovery Open Settings retargeted the active remote workspace or mutated the service.");
+            var offlineWindow = Windows().Single(w => w != activeRemote);
+            Require(offlineWindow.OfflineSettings && offlineWindow.RegistrationId == localComputer.Id,
+                "Local recovery Open Settings did not open local Offline Settings.");
+            activeRemote.Close();
+
+            // 8. Offline Settings message refreshes on status change, and tray Retry against
+            // local Offline Settings with a pending passive check performs exactly ONE observation
+            // (no redundant probe) and at most one entry with no service mutation.
             await Until(() => owner.LocalObservation != null || owner.LocalServiceMessage != null);
             local.State = "stopped";
             await owner.CheckLocalStatus();
             Require(offlineWindow.OfflineMessageText.Contains("stopped", StringComparison.OrdinalIgnoreCase),
                 "Offline Settings message did not refresh after service status changed.");
             local.State = "running";
+            obsBefore = local.Observations;
+            changesBefore = local.Changes;
             var entriesBeforeReconnect = local.Entries;
             pending = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
             local.PendingObservation = pending;
             passive = owner.CheckLocalStatus();
-            var r1 = offlineWindow.ReconnectSettings();
-            var r2 = offlineWindow.ReconnectSettings();
+            var trayReconnect = owner.RetryLocalConnection();
+            var buttonReconnect = offlineWindow.ReconnectSettings();
             Require(!offlineWindow.CanReconnect, "Offline Settings allowed concurrent Reconnect attempts.");
             pending.SetResult(new LocalServiceObservation(managed.Home, managed.Origin, "running", true));
             local.PendingObservation = null;
             await passive;
-            await r1;
-            await r2;
+            await trayReconnect;
+            await buttonReconnect;
             await Until(() => !offlineWindow.OfflineSettings);
-            Require(local.Entries <= entriesBeforeReconnect + 1, "Concurrent ReconnectSettings issued duplicate local entries.");
+            Require(local.Observations == obsBefore + 1 && local.Changes == changesBefore && local.Entries <= entriesBeforeReconnect + 1,
+                "Tray Retry against local Offline Settings issued redundant observations, entries, or service changes.");
             offlineWindow.Close();
         }
         finally
@@ -1337,6 +1381,8 @@ internal static class WorkspaceChecks
             local.PendingChange = null;
             local.FailNextObservationMessage = null;
             owner.RecoveryPrompt = null;
+            if (originalPreferred != null && owner.Preferences.Services.FirstOrDefault(x => x.Id == originalPreferred) is { } restored)
+                owner.Prefer(restored);
             local.State = "running";
             await owner.CheckLocalStatus();
         }

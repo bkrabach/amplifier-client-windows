@@ -112,8 +112,9 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         return true;
     }
     public bool HasWindow(string registrationId) => windows.Any(x => x.HasWorkspace(registrationId));
-    internal WorkspaceWindow? FindOfflineWindow(string registrationId) =>
-        windows.LastOrDefault(x => x.OfflineSettings && x.HasRegistration(registrationId));
+    internal WorkspaceWindow? FindOfflineWindow(Registration registration) =>
+        windows.LastOrDefault(x => x.OfflineSettings && x.RegistrationId == registration.Id
+            && x.SessionKey == WorkspacePolicy.SessionKey(registration));
     public bool Resume()
     {
         if (Restarting) return true;
@@ -166,6 +167,18 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         {
             window = Create(null, null, chatWorkspace: true);
             window.SetSettingsContext(owner.Preferences.Services.FirstOrDefault(x => x.Id == owner.Preferences.PreferredId));
+        }
+        window.OpenSettings(); window.BringForward();
+    }
+    internal void OpenLocalSettings(Registration local)
+    {
+        if (Restarting) return;
+        var key = WorkspacePolicy.SessionKey(local);
+        var window = windows.LastOrDefault(x => x.RegistrationId == local.Id && x.SessionKey == key);
+        if (window == null)
+        {
+            window = Create(null, null, chatWorkspace: true);
+            window.SetSettingsContext(local);
         }
         window.OpenSettings(); window.BringForward();
     }
@@ -384,7 +397,7 @@ internal sealed class WorkspaceWindow : Window
     internal bool CanReconnect => !closed && !reconnecting && !owner.Preview && Registration != null
         && (current == null || current.CanReconnect);
     internal string OfflineMessageText => offlineMessage.Text;
-    internal async Task ReconnectSettings()
+    internal async Task ReconnectSettings(bool checkLocalStatus = true)
     {
         var captured = Registration;
         var capturedView = current;
@@ -393,7 +406,7 @@ internal sealed class WorkspaceWindow : Window
         reconnect.IsEnabled = false;
         try
         {
-            await owner.CheckLocalStatus();
+            if (checkLocalStatus) await owner.CheckLocalStatus();
             if (closed || manager.Restarting || !offlineSettings || Registration != captured || current != capturedView
                 || current is { CanReconnect: false } || !owner.CanOpenHostSettings(captured)) return;
             var target = WorkspacePolicy.SettingsDestination(captured, owner.Preferences.Services.SingleOrDefault(x => x.Id == captured.Id), LocalSettings.Section);

@@ -149,6 +149,15 @@ internal sealed class ClientController : IDisposable
         workspaces.OpenSettings();
         _ = CheckLocalStatus();
     }
+    internal async void OpenLocalSettings()
+    {
+        if (workspaces.Restarting || nativeRestart != null) await CancelAppRestart();
+        var local = Preferences.LocalInstallation is { } binding
+            ? Preferences.Services.SingleOrDefault(x => x.Id == binding.RegistrationId) : null;
+        if (local != null) workspaces.OpenLocalSettings(local);
+        else workspaces.OpenSettings();
+        _ = CheckLocalStatus();
+    }
     internal bool CanOpenHostSettings(Registration captured) => !Preview
         && Preferences.Services.Any(x => x.Id == captured.Id && x.Address == captured.Address && x.HostIdentity == captured.HostIdentity)
         && (Preferences.LocalInstallation?.RegistrationId != captured.Id
@@ -199,14 +208,14 @@ internal sealed class ClientController : IDisposable
             var choice = await prompt(message);
             if (disposed) return;
             if (choice == LocalRecoveryChoice.Retry) await onRetry();
-            else if (choice == LocalRecoveryChoice.OpenSettings) OpenSettings();
+            else if (choice == LocalRecoveryChoice.OpenSettings) OpenLocalSettings();
             return;
         }
         void Handle(LocalRecoveryChoice choice)
         {
             if (disposed) return;
             if (choice == LocalRecoveryChoice.Retry) _ = onRetry();
-            else if (choice == LocalRecoveryChoice.OpenSettings) OpenSettings();
+            else if (choice == LocalRecoveryChoice.OpenSettings) OpenLocalSettings();
         }
         if (recoveryDialog != null)
         {
@@ -241,11 +250,22 @@ internal sealed class ClientController : IDisposable
         if (Preview || disposed || Preferences.LocalInstallation is not { } binding || localBusy) return;
         var pending = new TaskCompletionSource<LocalServiceObservation?>(TaskCreationOptions.RunContinuationsAsynchronously);
         localStatusCheck = pending;
-        localBusy = true; Refresh();
+        localBusy = true;
         LocalServiceObservation? result = null;
-        try { result = await ObserveLocal(binding); LocalServiceMessage = result.Ready ? null : "Amplifier on this PC is " + result.State + "."; }
+        try
+        {
+            Refresh();
+            result = await ObserveLocal(binding);
+            LocalServiceMessage = result.Ready ? null : "Amplifier on this PC is " + result.State + ".";
+        }
         catch (Exception error) { LocalObservation = null; LocalServiceMessage = error.Message; }
-        finally { localStatusCheck = null; localBusy = false; if (!disposed) Refresh(); pending.TrySetResult(result); }
+        finally
+        {
+            localStatusCheck = null;
+            localBusy = false;
+            try { if (!disposed) Refresh(); }
+            finally { pending.TrySetResult(result); }
+        }
     }
     internal async Task RetryLocalConnection()
     {
@@ -261,13 +281,18 @@ internal sealed class ClientController : IDisposable
             || Preferences.LocalInstallation is not { } verified || verified.RegistrationId != registrationId) return;
         var selected = Preferences.Services.SingleOrDefault(x => x.Id == verified.RegistrationId);
         if (selected == null) return;
-        if (workspaces.FindOfflineWindow(selected.Id) is { } offlineWindow)
+        if (workspaces.FindOfflineWindow(selected) is { } offlineWindow)
         {
             offlineWindow.BringForward();
-            if (offlineWindow.CanReconnect) await offlineWindow.ReconnectSettings();
+            if (offlineWindow.CanReconnect) await offlineWindow.ReconnectSettings(checkLocalStatus: false);
             return;
         }
-        if (LocalObservation is { Ready: true }) { workspaces.Open(selected); return; }
+        if (LocalObservation is { Ready: true })
+        {
+            try { workspaces.Open(selected); }
+            catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
+            return;
+        }
         await PresentLocalRecoveryAsync(LocalServiceMessage ?? LocalStatus, RetryLocalConnection);
     }
     internal void ObserveNativeUpdates(object viewer, bool visible)
