@@ -107,6 +107,7 @@ internal static class WorkspaceChecks
             Require(Hit(firstWindow, ((FrameworkElement)firstWindow.Content).PointToScreen(new Point(60, 15))) == 1,
                 "Interactive web header was treated as draggable native caption.");
             Require(NativeCaption(firstWindow), "The native maximize caption region was lost.");
+            await CaptionVisuals(firstWindow, firstView, resultDirectory);
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("window.amplifierWindow.getState().computerName") == "\"First account\"", "Native header lost its captured computer.");
             Require(await firstView.CoreWebView2.ExecuteScriptAsync("amplifierWindow.version === 3 && amplifierWindow.getState().localMaintenance === false") == "true",
                 "A remote workspace claimed this PC's update controls.");
@@ -230,6 +231,7 @@ internal static class WorkspaceChecks
                 && Windows().Length == windowCount && currentWindow.RegistrationId == currentComputer,
                 "Warm activation checked or started the preferred local service.");
             owner.Prefer(owner.Preferences.Services.Single(x => x.Id == preferred));
+            await StartupVisuals(owner, local, managed, resultDirectory);
             Require(await owner.EnsureLocalRunning(), "Managed service did not start through its owner.");
             Require(local.Changes == 1 && owner.Preferences.LocalInstallation!.PendingAction == null, "Start did not settle from observed health.");
             var localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
@@ -332,6 +334,23 @@ internal static class WorkspaceChecks
             local.Origin = managed.Origin; await owner.CheckLocalStatus();
             localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
             owner.Prefer(localComputer);
+            Require(Windows().Length == 0 && owner.CanOpenHostSettings(localComputer),
+                "Empty-window Settings needs no workspace windows and a ready preferred host.");
+            owner.OpenSettings();
+            var freshSettings = Windows().Single();
+            Require(!freshSettings.Empty && !freshSettings.OfflineSettings
+                && freshSettings.RegistrationId == owner.Preferences.PreferredId
+                && freshSettings.RetainedViews.Single().Registration == localComputer,
+                "Settings without an open window chose Offline Settings or lost the preferred host view.");
+            WorkspaceBrowser? freshSettingsView = null;
+            await Until(() => (freshSettingsView = Descendant<WorkspaceBrowser>(freshSettings))?.CoreWebView2 != null);
+            await UntilScript(freshSettingsView!, "window.syntheticEntryReady", "true");
+            await freshSettingsView!.CoreWebView2.ExecuteScriptAsync("completeSyntheticEntry()");
+            await Ready(freshSettings);
+            await Until(() => freshSettings.ShowingLocalSettings && !freshSettings.OfflineSettings);
+            await UntilScript(freshSettingsView, "window.lastRequestedSettings === '' && window.settingsOpen === true", "true");
+            Require(local.Changes == 10, "Empty-window Settings changed the service.");
+            freshSettings.Close();
             local.State = "stopped"; await owner.CheckLocalStatus();
             owner.OpenSettings();
             var settingsWindow = Windows().Single(); var settings = settingsWindow.LocalSettings;
@@ -423,6 +442,8 @@ internal static class WorkspaceChecks
                 "Reconnecting a retained workspace reloaded its document or reissued private sign-in.");
             settingsWindow.Close();
             await LocalStaleRecoveryNative(owner, local, localComputer, first);
+            await SelectionRacesNative(owner, local, localComputer, first);
+            await StartupRecoveryRegressions(owner, local, localComputer, first, state, resultDirectory);
             await ChatAdapterNative(owner, first, state);
             owner = await RestartWorkspaceNative(owner, first, other, state, local);
             await NativeUpdateWorkspace(owner, first, state, local);
@@ -475,6 +496,11 @@ internal static class WorkspaceChecks
                 singleProcessRestartMetadata = failure == null, restartPreparationCancellation = failure == null,
                 syntheticNativeUpdateCorrelation = failure == null, nativeUpdatePrecommitRefusal = failure == null,
                 syntheticNativeReadCommandAdmission = failure == null,
+                selectionGenerationRaces = failure == null, pendingBrowserEntryFenced = failure == null,
+                startupRecoveryWindowReuse = failure == null, captionCaptureTransactions = failure == null,
+                staleRegistrationTerminal = failure == null, observeOnlyStartupRetry = failure == null,
+                stalledStartupOfflineSettings = failure == null, sameComputerPendingEntryPreserved = failure == null,
+                emptyWindowHostSettings = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and HTTP loopback pages; fake local owner, update helper and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account, managed service, native update COMMIT or two-process restart acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
@@ -560,6 +586,284 @@ internal static class WorkspaceChecks
             return restored;
         }
         catch { restored.Dispose(); throw; }
+    }
+    private static void Capture(Window window, string directory, string name)
+    {
+        window.UpdateLayout();
+        DwmFlush();
+        var hwnd = new WindowInteropHelper(window).Handle;
+        Require(GetWindowRect(hwnd, out var bounds), "Could not measure the synthetic window.");
+        using var bitmap = new System.Drawing.Bitmap(bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+        using var graphics = System.Drawing.Graphics.FromImage(bitmap);
+        graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bitmap.Size);
+        bitmap.Save(Path.Combine(directory, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+    }
+    private static async Task CaptionVisuals(WorkspaceWindow window, WorkspaceBrowser view, string directory)
+    {
+        GetCursorPos(out var previousCursor);
+        try
+        {
+        foreach (var dark in new[] { false, true })
+        foreach (var maximized in new[] { false, true })
+        {
+            window.WindowState = maximized ? WindowState.Maximized : WindowState.Normal;
+            window.BringForward();
+            await view.CoreWebView2.ExecuteScriptAsync(dark
+                ? "window.headerBackground='#202020'; document.body.style.background='#202020'; document.body.style.color='white'; header()"
+                : "window.headerBackground='#F3F3F3'; document.body.style.background='#F3F3F3'; document.body.style.color='black'; header()");
+            await Until(() => window.IntegratedHeader);
+            var inside = ((FrameworkElement)window.Content).PointToScreen(new Point(100, 100));
+            SetCursorPos((int)inside.X, (int)inside.Y);
+            await Settled(window); // Stable native geometry and DWM transition, no hover/pressed pixels.
+            var caption = Descendant<CaptionButtons>(window) ?? throw new InvalidDataException("Caption visual is missing.");
+            Require(caption.Bounds.Width >= 120 && caption.Bounds.Height == 36,
+                "Visible caption strip was not laid out.");
+            var area = caption.Bounds;
+            Require(caption.Hit(new Point(area.Left, area.Bottom)) == 0
+                && caption.Hit(new Point(area.Right, area.Top)) == 0, "Caption bounds included web row 36 or its right edge.");
+            for (var i = 0; i < 3; i++)
+                Require(Hit(window, caption.PointToScreen(new Point(area.Left + area.Width * (i + .5) / 3, area.Top + 18)))
+                    == (i == 0 ? 8 : i == 1 ? 9 : 20), "Caption pixels and native hit targets disagree.");
+            var prefix = "caption-" + (dark ? "dark-" : "light-") + (maximized ? "maximized" : "restored");
+            if (maximized)
+            {
+                var hwnd = new WindowInteropHelper(window).Handle;
+                var monitor = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+                Require(GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref monitor), "Could not measure the monitor work area.");
+                var topLeft = caption.PointToScreen(area.TopLeft);
+                var bottomRight = caption.PointToScreen(area.BottomRight);
+                var contentTop = view.PointToScreen(new Point()).Y;
+                Require(Math.Abs(topLeft.Y - monitor.Work.Top) < .01 && Math.Abs(bottomRight.X - monitor.Work.Right) < .01
+                    && Math.Abs(contentTop - monitor.Work.Top) < .01, "Maximized caption or web header is clipped by the invisible frame.");
+                Require(Hit(window, new Point(monitor.Work.Right - 1, monitor.Work.Top)) == 20,
+                    "The top-right screen corner lost its Close target.");
+                var widths = Enumerable.Range(0, 3).Select(i => {
+                    var left = topLeft.X + i * (bottomRight.X - topLeft.X) / 3;
+                    var right = left + (bottomRight.X - topLeft.X) / 3;
+                    return Math.Min(monitor.Work.Right, right) - Math.Max(monitor.Work.Left, left);
+                }).ToArray();
+                Require(widths.Max() - widths.Min() < .01, "The visible Close width differs from Minimize/Maximize.");
+                File.WriteAllText(Path.Combine(directory, prefix + "-geometry.json"), JsonSerializer.Serialize(new {
+                    dpi = VisualTreeHelper.GetDpi(window).PixelsPerDip,
+                    margin = ((FrameworkElement)window.Content).Margin,
+                    visibleWidths = widths, visibleHeight = bottomRight.Y - topLeft.Y,
+                    headerTopOffset = contentTop - monitor.Work.Top, captionTopOffset = topLeft.Y - monitor.Work.Top,
+                    rightClipping = bottomRight.X - monitor.Work.Right
+                }));
+            }
+            Capture(window, directory, prefix);
+            // Deactivate with another owned synthetic window, never a user's app.
+            var inactive = new Window { Width = 100, Height = 100, Left = window.Left + 80, Top = window.Top + 120,
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false };
+            inactive.Show(); inactive.Activate(); await Settled(window);
+            Require(!window.IsActive, "Inactive caption capture remained active.");
+            Capture(window, directory, prefix + "-inactive");
+            inactive.Close(); window.BringForward(); await Settled(window);
+            var close = caption.PointToScreen(new Point(area.Right - area.Width / 6, 18));
+            SetCursorPos((int)close.X, (int)close.Y); await Task.Delay(250);
+            Capture(window, directory, prefix + "-close-hover");
+            OwnedMouse(window, 0x2); await Task.Delay(100);
+            Capture(window, directory, prefix + "-close-pressed");
+            // Leave the target before release; do not close the test window.
+            var center = caption.PointToScreen(new Point(100, 100));
+            SetCursorPos((int)center.X, (int)center.Y); OwnedMouse(window, 0x4);
+            Require(await view.CoreWebView2.ExecuteScriptAsync("amplifierWindow.getState().rect.height") == "36",
+                "Reported header height differs from caption pixels.");
+        }
+        window.WindowState = WindowState.Normal;
+        await view.CoreWebView2.ExecuteScriptAsync("window.headerBackground='#18202A'; header()");
+        await Settled(window);
+        var controls = Descendant<CaptionButtons>(window)!;
+        var maximize = controls.PointToScreen(new Point(controls.Bounds.Left + controls.Bounds.Width / 2, 18));
+        SetCursorPos((int)maximize.X, (int)maximize.Y); await Task.Delay(1500);
+        Capture(window, directory, "caption-snap-hover");
+        OwnedMouse(window, 0x2); OwnedMouse(window, 0x4);
+        await Until(() => window.WindowState == WindowState.Maximized);
+        await Settled(window);
+        Capture(window, directory, "caption-click-maximized");
+        var minimize = controls.PointToScreen(new Point(controls.Bounds.Left + controls.Bounds.Width / 6, 18));
+        SetCursorPos((int)minimize.X, (int)minimize.Y);
+        OwnedMouse(window, 0x2); OwnedMouse(window, 0x4);
+        await Until(() => window.WindowState == WindowState.Minimized);
+        window.BringForward();
+        await Until(() => window.WindowState != WindowState.Minimized);
+        SystemCommands.RestoreWindow(window);
+        await Until(() => window.WindowState == WindowState.Normal);
+        await Settled(window);
+        // Exercise the real per-monitor DPI values already configured on this
+        // machine, without changing display settings or moving anyone else's UI.
+        var handle = new WindowInteropHelper(window).Handle;
+        Require(GetWindowRect(handle, out var originalBounds), "Could not retain test-window placement.");
+        var monitorIndex = 0;
+        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+        {
+            window.WindowState = WindowState.Normal;
+            Require(SetWindowPos(handle, 0, screen.WorkingArea.Left + 50, screen.WorkingArea.Top + 50, 900, 600, 0x14),
+                "Could not place the owned test window on its monitor.");
+            await Settled(window);
+            window.WindowState = WindowState.Maximized;
+            await Until(() => window.IntegratedHeader);
+            await Settled(window);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            Require(GetMonitorInfo(MonitorFromWindow(handle, 2), ref info), "Could not measure the selected monitor.");
+            var firstPixel = controls.PointToScreen(controls.Bounds.TopLeft);
+            var lastPixel = controls.PointToScreen(controls.Bounds.BottomRight);
+            var width = (lastPixel.X - firstPixel.X) / 3;
+            var headerTop = view.PointToScreen(new Point()).Y - info.Work.Top;
+            Require(Math.Abs(firstPixel.Y - info.Work.Top) < .01 && Math.Abs(lastPixel.X - info.Work.Right) < .01
+                && Math.Abs(headerTop) < .01 && Math.Abs(width - Math.Round(width)) < .01
+                && Hit(window, new Point(info.Work.Right - 1, info.Work.Top)) == 20,
+                "Per-monitor maximized frame or caption geometry is clipped.");
+            var prefix = "caption-monitor-" + monitorIndex++;
+            var dpi = VisualTreeHelper.GetDpi(window);
+            File.WriteAllText(Path.Combine(directory, prefix + "-geometry.json"), JsonSerializer.Serialize(new {
+                dpi = dpi.DpiScaleX, margin = ((FrameworkElement)window.Content).Margin,
+                visibleWidths = new[] { width, width, width }, visibleHeight = lastPixel.Y - firstPixel.Y,
+                headerTopOffset = headerTop, captionTopOffset = firstPixel.Y - info.Work.Top,
+                rightClipping = lastPixel.X - info.Work.Right
+            }));
+            Capture(window, directory, prefix);
+        }
+        window.WindowState = WindowState.Normal;
+        Require(SetWindowPos(handle, 0, originalBounds.Left, originalBounds.Top,
+            originalBounds.Right - originalBounds.Left, originalBounds.Bottom - originalBounds.Top, 0x14),
+            "Could not restore the owned test-window placement.");
+        await Settled(window);
+        await Until(() => window.WindowState == WindowState.Normal);
+        await Settled(window);
+        Require(window.IntegratedHeader && window.WindowState == WindowState.Normal,
+            "Caption transaction test did not restore integrated normal chrome.");
+        // Native message transactions: release coordinates belong to the input
+        // message even when the global pointer has since moved elsewhere.
+        SendMessage(handle, 0xA1, 8, 0);
+        Require(GetCapture() == handle, "Caption press failed to acquire capture.");
+        SendMessage(handle, 0x1F, 0, 0);
+        Require(GetCapture() != handle && !controls.Pressed, "Cancel mode retained caption capture.");
+        SendMessage(handle, 0xA1, 8, 0); SendMessage(handle, 0x6, 0, 0);
+        Require(GetCapture() != handle && !controls.Pressed, "Deactivation retained caption capture.");
+        var thief = new Window { Width = 100, Height = 100, ShowInTaskbar = false };
+        thief.Show(); window.BringForward();
+        var thiefHandle = new WindowInteropHelper(thief).Handle;
+        SendMessage(handle, 0xA1, 8, 0); SetCapture(thiefHandle);
+        SendMessage(handle, 0x1F, 0, 0);
+        Require(GetCapture() == thiefHandle && !controls.Pressed, "Caption cancellation released another owner's capture.");
+        ReleaseCapture(); thief.Close();
+        await Until(() => window.IntegratedHeader && window.WindowState == WindowState.Normal);
+        // Signed negative client coordinates cancel even while the pointer is
+        // physically over the same Minimize control.
+        minimize = controls.PointToScreen(new Point(controls.Bounds.Left + controls.Bounds.Width / 6, 18));
+        SetCursorPos((int)minimize.X, (int)minimize.Y);
+        SendMessage(handle, 0xA1, 8, 0);
+        Require(GetCapture() == handle && controls.Pressed, "Signed-coordinate test did not enter our caption transaction.");
+        SendMessage(handle, 0x202, 0, unchecked((nint)((uint)(ushort)-2 | ((uint)(ushort)-3 << 16))));
+        await Task.Delay(100);
+        Require(window.WindowState == WindowState.Normal, "Caption release used cursor position instead of signed message coordinates: "
+            + window.WindowState + ", integrated=" + window.IntegratedHeader + ", captured=" + (GetCapture() == handle) + ", hot=" + controls.Hot);
+        var release = new CursorPoint { X = (int)minimize.X, Y = (int)minimize.Y };
+        Require(ScreenToClient(handle, ref release), "Could not measure client release coordinates.");
+        var outside = controls.PointToScreen(new Point(100, 100));
+        SetCursorPos((int)outside.X, (int)outside.Y);
+        SendMessage(handle, 0xA1, 8, 0);
+        SendMessage(handle, 0x202, 0, (nint)((uint)(ushort)release.X | ((uint)(ushort)release.Y << 16)));
+        await Until(() => window.WindowState == WindowState.Minimized);
+        window.BringForward();
+        }
+        finally
+        {
+            var hwnd = new WindowInteropHelper(window).Handle;
+            if (GetCapture() == hwnd) SendMessage(hwnd, 0x1F, 0, 0);
+            SetCursorPos(previousCursor.X, previousCursor.Y);
+        }
+    }
+    private static async Task Settled(Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        GetWindowRect(hwnd, out var previous);
+        var stable = 0;
+        while (stable < 4)
+        {
+            await Task.Delay(100); GetWindowRect(hwnd, out var current);
+            stable = current.Equals(previous) ? stable + 1 : 0; previous = current;
+        }
+        DwmFlush();
+    }
+    private static void OwnedMouse(Window window, uint flags)
+    {
+        Require(GetCursorPos(out var point)
+            && GetAncestor(WindowFromPoint(point), 2) == new WindowInteropHelper(window).Handle,
+            "Refused global input: our synthetic window is not under the cursor.");
+        mouse_event(flags, 0, 0, 0, 0);
+    }
+    private static async Task StartupVisuals(ClientController owner, SyntheticInstalledService local,
+        LocalInstallation managed, string directory)
+    {
+        var selected = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
+        var before = Windows();
+        var previousFinish = owner.Preferences.Finish;
+        // Change only THIS synthetic test process, never Windows/user settings.
+#pragma warning disable WPF0001
+        var previousTheme = Application.Current.ThemeMode;
+#pragma warning restore WPF0001
+        // Block a read, not a command. Cold/reopen must paint before this resolves.
+        foreach (var reopen in new[] { false, true })
+        {
+            owner.Preferences.Finish = reopen ? "dark" : "clear";
+#pragma warning disable WPF0001
+            // Deliberately oppose Tempo Finish to prove it has no theme authority.
+            Application.Current.ThemeMode = reopen ? ThemeMode.Light : ThemeMode.Dark;
+#pragma warning restore WPF0001
+            local.PendingObservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startingCaptured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveFirstFrame()
+            {
+                var opening = Windows().Single(x => !before.Contains(x));
+                opening.StartupPainted += async () => {
+                    Require(opening.StartupState == StartupStage.Starting, "Service observation preceded the first Starting frame.");
+                    // Only this fixture holds the initial milestone while DWM's
+                    // opening animation settles; production has no subscriber
+                    // and gains no delay or fabricated progress timer.
+                    await Settled(opening);
+                    Require(opening.StartupState == StartupStage.Starting, "The initial capture advanced to Connecting before it settled.");
+                    Capture(opening, directory, reopen ? "startup-reopen-starting" : "startup-cold-starting");
+                    startingCaptured.TrySetResult();
+                };
+            }
+            if (!reopen) { owner.OpenComputer(selected.Id); ObserveFirstFrame(); }
+            else
+            {
+                var name = ActivationPipe.Name(true) + ".Startup." + Guid.NewGuid().ToString("N");
+                using var pipe = new ActivationPipe(name, command => Application.Current.Dispatcher.InvokeAsync(async () => {
+                    await owner.ActivateNative(command); ObserveFirstFrame();
+                }).Task.Unwrap());
+                await ActivationPipe.Forward(name, new(new(selected.Id)));
+            }
+            var window = Windows().Single(x => !before.Contains(x));
+            Require(window.IsVisible && window.StartupState is StartupStage.Starting or StartupStage.ConnectingLocal,
+                "Launch waited for the service before showing Starting Amplifier.");
+            await startingCaptured.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(200);
+            Require(window.StartupState == StartupStage.ConnectingLocal, "The real observation milestone was not displayed.");
+            Capture(window, directory, reopen ? "startup-reopen-connecting" : "startup-cold-connecting");
+            var panel = Descendant<StartupPanel>(window)!;
+            Require(panel.Dark == !reopen, "Startup panel followed Tempo Finish instead of the actual app theme.");
+            File.WriteAllText(Path.Combine(directory, reopen ? "startup-reopen-theme.json" : "startup-cold-theme.json"),
+                JsonSerializer.Serialize(new { appTheme = reopen ? "light" : "dark", tempoFinish = owner.Preferences.Finish,
+                    panelDark = panel.Dark, background = ((SolidColorBrush)panel.Background).Color.ToString() }));
+            panel.State.CheckElapsed(WorkspaceStartup.StallAfter);
+            panel.Advance(StartupStage.ConnectingLocal);
+            Require(panel.State.Stage == StartupStage.Stalled, "A late milestone restarted a stalled spinner.");
+            await Task.Delay(100); // Present the changed text before the physical screenshot.
+            Capture(window, directory, reopen ? "startup-reopen-stalled" : "startup-cold-stalled");
+            window.Close();
+            local.PendingObservation.SetResult(new(managed.Home, managed.Origin, "running", true));
+            local.PendingObservation = null;
+            await Task.Delay(100);
+            Require(Windows().SequenceEqual(before), "A closed startup reopened after a late observation.");
+        }
+        owner.Preferences.Finish = previousFinish;
+#pragma warning disable WPF0001
+        Application.Current.ThemeMode = previousTheme;
+#pragma warning restore WPF0001
     }
     private static async Task NativeUpdateWorkspace(ClientController owner, Registration registration,
         string state, SyntheticInstalledService local)
@@ -1289,17 +1593,19 @@ internal static class WorkspaceChecks
             Require(local.Changes == changesBefore && prompts.Count == 1 && Windows().Length == 0,
                 "Observe-only tray Retry started a stopped service or omitted recovery prompt.");
 
-            // 6. Failed local activation offers Retry / Reconnect and recovers into workspace,
+            // 6. Failed local activation retains one startup recovery owner and recovers into workspace,
             // and tray Retry on a retained local view hidden behind a remote Offline Settings view
             // does NOT reconnect or reload the remote view.
             local.State = "running";
             local.FailNextObservationMessage = "Amplifier's service status is not available yet.";
             prompts.Clear();
-            owner.RecoveryPrompt = message => { prompts.Add(message); return Task.FromResult(LocalRecoveryChoice.Retry); };
+            owner.RecoveryPrompt = _ => throw new InvalidOperationException("Startup recovery opened a duplicate dialog.");
             await owner.ActivateAsync(new(localComputer.Id));
-            Require(prompts.Count == 1 && prompts[0] == "Amplifier's service status is not available yet." && Windows().Length == 1,
-                "Recovery prompt Retry did not recover failed local activation.");
+            Require(Windows().Length == 1 && Windows().Single().StartupFailureMessage == "Amplifier's service status is not available yet.",
+                "Startup panel lost the actionable local failure.");
             var recoveredWindow = Windows().Single();
+            await owner.RetryStartup(recoveredWindow, localComputer);
+            Require(Windows().Single() == recoveredWindow, "Startup Retry created another window.");
             WorkspaceBrowser? recoveredView = null;
             await Until(() => (recoveredView = Descendant<WorkspaceBrowser>(recoveredWindow))?.CoreWebView2 != null);
             await UntilScript(recoveredView!, "window.syntheticEntryReady", "true");
@@ -1336,9 +1642,11 @@ internal static class WorkspaceChecks
             local.FailNextObservationMessage = "Amplifier's service status is not available yet.";
             prompts.Clear();
             changesBefore = local.Changes;
-            owner.RecoveryPrompt = message => { prompts.Add(message); return Task.FromResult(LocalRecoveryChoice.OpenSettings); };
             await owner.ActivateAsync(new(localComputer.Id));
-            Require(prompts.Count == 1 && Windows().Length == 2 && local.Changes == changesBefore
+            var localRecovery = Windows().Single(w => w != activeRemote);
+            Require(localRecovery.StartupState == StartupStage.Failed, "Local recovery did not remain in its startup panel.");
+            localRecovery.OpenSettings();
+            Require(Windows().Length == 2 && local.Changes == changesBefore
                 && !activeRemote.OfflineSettings && activeRemote.RegistrationId == remoteComputer.Id
                 && await activeRemoteView.CoreWebView2.ExecuteScriptAsync("window.activeRemoteMarker") == "\"intact\"",
                 "Local recovery Open Settings retargeted the active remote workspace or mutated the service.");
@@ -1385,6 +1693,286 @@ internal static class WorkspaceChecks
                 owner.Prefer(restored);
             local.State = "running";
             await owner.CheckLocalStatus();
+        }
+    }
+    private static async Task SelectionRacesNative(ClientController owner, SyntheticInstalledService local,
+        Registration localComputer, Registration remoteComputer)
+    {
+        var binding = owner.Preferences.LocalInstallation!;
+        try
+        {
+            owner.RecoveryPrompt = _ => throw new InvalidOperationException("A stale selection opened recovery UI.");
+            foreach (var failure in new[] { false, true })
+            {
+                local.State = "running";
+                var pending = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                local.PendingObservation = pending;
+                var observations = local.Observations;
+                var activation = owner.ActivateAsync(new(localComputer.Id));
+                await Until(() => Windows().Length == 1 && Windows()[0].StartupState == StartupStage.ConnectingLocal);
+                var window = Windows().Single();
+                await owner.ActivateAsync(new(localComputer.Id));
+                Require(Windows().Single() == window && local.Observations == observations + 1,
+                    "Repeated activation opened duplicate startup windows or observations.");
+                await owner.SwitchComputer(window, remoteComputer.Id);
+                var remote = await Ready(window);
+                await remote.CoreWebView2.ExecuteScriptAsync("window.selectionRaceMarker='kept'");
+                local.PendingObservation = null;
+                if (failure) pending.SetException(new IOException("late synthetic local failure"));
+                else pending.SetResult(new(binding.Home, binding.Origin, "running", true));
+                await activation;
+                Require(window.RegistrationId == remoteComputer.Id && window.StartupState == null
+                    && await remote.CoreWebView2.ExecuteScriptAsync("selectionRaceMarker") == "\"kept\"",
+                    "Late local completion or failure replaced the remote selection.");
+                window.Close();
+            }
+            // Reuse the empty local Settings window; keep the exact service-owner
+            // recovery message, then retry in that same window.
+            local.State = "stopped";
+            owner.Preferences.LocalInstallation = binding with { PendingAction = "start" };
+            owner.OpenLocalSettings();
+            await owner.CheckLocalStatus();
+            var empty = Windows().Single();
+            await owner.ActivateAsync(new(localComputer.Id));
+            Require(Windows().Single() == empty && empty.StartupState == StartupStage.Failed
+                && empty.StartupFailureMessage?.Contains("Choose Start in Settings or the tray") == true,
+                "Empty Settings was not reused, or actionable service-owner recovery was flattened.");
+            Require(Descendant<StartupPanel>(empty) != null, "Startup failure lost its recovery panel.");
+            empty.Close();
+            owner.Preferences.LocalInstallation = binding;
+            local.State = "running"; await owner.CheckLocalStatus();
+
+            // Delay native WebView2 setup before any browser-entry request.
+            var setup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var setupReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            owner.WorkspaceBrowserSetup = registration => {
+                if (registration.Id != localComputer.Id) return Task.CompletedTask;
+                setupReached.TrySetResult(); return setup.Task;
+            };
+            var entries = local.Entries;
+            await owner.ActivateAsync(new(localComputer.Id));
+            await setupReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var initializing = Windows().Single();
+            var hidden = initializing.RetainedViews.Single();
+            await owner.SwitchComputer(initializing, remoteComputer.Id);
+            await Ready(initializing);
+            setup.SetResult();
+            await Until(() => hidden.BrowserConfigured);
+            Require(local.Entries == entries && initializing.RegistrationId == remoteComputer.Id,
+                "Late WebView2 setup issued a browser entry for the old selection.");
+            initializing.Close(); owner.WorkspaceBrowserSetup = null;
+
+            // Delay the actual one-use entry reply. Switching invalidates its
+            // navigation; returning must not replay an uncertain issuance.
+            var entry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingEntry = entry;
+            entries = local.Entries;
+            var logins = local.EntryPage!.Logins;
+            await owner.ActivateAsync(new(localComputer.Id));
+            await Until(() => local.Entries == entries + 1);
+            var entering = Windows().Single();
+            hidden = entering.RetainedViews.Single();
+            await owner.SwitchComputer(entering, remoteComputer.Id);
+            var retainedRemote = await Ready(entering);
+            await retainedRemote.CoreWebView2.ExecuteScriptAsync("window.pendingEntryMarker='kept'");
+            local.PendingEntry = null;
+            entry.SetResult(new Uri(binding.Origin + "/login#ticket=synthetic-unused-entry"));
+            await Until(() => hidden.InitialEntryAbandoned);
+            Require(entering.RegistrationId == remoteComputer.Id && local.EntryPage.Logins == logins,
+                "A late entry reply navigated a hidden local view.");
+            await owner.SwitchComputer(entering, localComputer.Id);
+            Require(local.Entries == entries + 1 && local.EntryPage.Logins == logins && entering.OfflineSettings,
+                "Returning to an abandoned entry repeated its issuance or navigation.");
+            await owner.SwitchComputer(entering, remoteComputer.Id);
+            Require(await retainedRemote.CoreWebView2.ExecuteScriptAsync("pendingEntryMarker") == "\"kept\"",
+                "Abandoned local entry reloaded the retained remote document.");
+            entering.Close();
+        }
+        finally
+        {
+            local.PendingObservation = null; local.PendingEntry = null;
+            owner.WorkspaceBrowserSetup = null; owner.RecoveryPrompt = null;
+            owner.Preferences.LocalInstallation = binding; local.State = "running";
+        }
+    }
+    private static void ClickStartupSettings(WorkspaceWindow window)
+    {
+        var panel = Descendant<StartupPanel>(window) ?? throw new InvalidDataException("The startup recovery panel is missing.");
+        var button = Descendant<System.Windows.Controls.Button>(panel, predicate: x => x.Content as string == "Open Settings")
+            ?? throw new InvalidDataException("Startup Open Settings is not visible.");
+        Require(button.IsEnabled, "Startup Open Settings is disabled.");
+        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        Require(window.OfflineSettings && window.HasSeparatePane && !window.StartupCurrent,
+            "Startup Open Settings did not immediately reveal same-window Offline Settings.");
+    }
+    private static async Task OfflineSettingsInteractive(WorkspaceWindow window)
+    {
+        await Until(() => window.LocalSettings.Browser?.CoreWebView2 != null);
+        var core = window.LocalSettings.Browser!.CoreWebView2;
+        await UntilScript(core, "document.querySelectorAll('[data-settings-section]').length", "6");
+        await core.ExecuteScriptAsync("document.querySelector('[data-settings-section=privacy]').click()");
+        await Until(() => window.LocalSettings.Section == WorkspaceSettingsSection.Privacy);
+    }
+    private static async Task StartupRecoveryRegressions(ClientController owner, SyntheticInstalledService local,
+        Registration computer, Registration remote, string state, string directory)
+    {
+        Require(Windows().Length == 0, "Startup regressions need independent synthetic windows.");
+        var changes = local.Changes;
+        var binding = owner.Preferences.LocalInstallation!;
+        var stale = new Registration(Guid.NewGuid().ToString("N"), remote.Address, "Rebound account");
+        owner.Preferences.Services.Add(stale);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            using (var manager = new WorkspaceWindows(owner, Path.Combine(state, "stale-registration")))
+            {
+                manager.Open(stale, newWindow: true);
+                var original = Windows().Single(); var browser = await Ready(original);
+                await browser.CoreWebView2.ExecuteScriptAsync("window.staleRegistrationDraft='kept'");
+                var rebound = stale with { HostIdentity = "synthetic-rebound-host" };
+                owner.Preferences.Services[owner.Preferences.Services.IndexOf(stale)] = rebound;
+                // NewWindowRequested captures the old view's registration after
+                // Tempo pairing has changed the saved session key.
+                manager.Open(stale, new Uri(stale.Address + "/?chat=from-stale-view"), newWindow: true);
+                var rejected = Windows().Single(x => x != original);
+                await Until(() => rejected.OfflineSettings);
+                var invalid = rejected.RetainedViews.Single();
+                for (var i = 0; i < 3; i++) await invalid.InitializePresented();
+                Require(!invalid.RegistrationCurrent && !invalid.BrowserConfigured
+                    && invalid.FailureMessage?.Contains("Choose it again in Settings", StringComparison.Ordinal) == true
+                    && await browser.CoreWebView2.ExecuteScriptAsync("staleRegistrationDraft") == "\"kept\"",
+                    "A stale-registration new window recursed, initialized an obsolete session or changed the old draft.");
+                rejected.Close();
+
+                var setupReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                owner.WorkspaceBrowserSetup = _ => { setupReached.TrySetResult(); return released.Task; };
+                manager.Open(rebound, newWindow: true);
+                var pending = Windows().Single(x => x != original);
+                await setupReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                owner.Preferences.Services[owner.Preferences.Services.IndexOf(rebound)] = rebound with { HostIdentity = "synthetic-new-host" };
+                released.SetResult();
+                await Until(() => pending.OfflineSettings);
+                Require(pending.RetainedViews.Single().FailureMessage?.Contains("Choose it again in Settings", StringComparison.Ordinal) == true,
+                    "A registration changed during browser setup re-entered initialization.");
+                owner.WorkspaceBrowserSetup = null;
+            }
+
+            // The first tray observation is ready. A second observation would
+            // see stopped and, on the old RetryStartup path, issue Start.
+            local.FailNextObservationMessage = "Synthetic initial readiness failure.";
+            await owner.ActivateAsync(new(computer.Id));
+            var retryWindow = Windows().Single();
+            Require(retryWindow.StartupState == StartupStage.Failed, "Tray regression did not begin with failed startup.");
+            var ready = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingObservation = ready; local.State = "stopped";
+            var beforeObservations = local.Observations;
+            var beforeEntries = local.Entries;
+            released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retrySetup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            owner.WorkspaceBrowserSetup = _ => { retrySetup.TrySetResult(); return released.Task; };
+            var retry = owner.RetryLocalConnection();
+            await Until(() => local.Observations == beforeObservations + 1);
+            local.PendingObservation = null;
+            ready.SetResult(new(binding.Home, binding.Origin, "running", true));
+            await retry;
+            await retrySetup.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(local.Observations == beforeObservations + 1 && local.State == "stopped" && local.Changes == changes,
+                "Tray startup Retry re-entered auto-start preparation after verified readiness.");
+            await owner.CheckLocalStatus(); // Consume the next, stopped observation.
+            Require(local.Observations == beforeObservations + 2 && owner.LocalObservation?.State == "stopped"
+                && local.Changes == changes && local.Entries == beforeEntries,
+                "Ready-to-stopped tray recovery mutated the service.");
+            retryWindow.Close(); released.SetResult(); owner.WorkspaceBrowserSetup = null;
+
+            // Offline Settings must be usable while either authority-free
+            // WebView2 setup or one-use browser-entry issuance is still pending.
+            foreach (var holdEntry in new[] { false, true })
+            {
+                local.State = "running"; await owner.CheckLocalStatus();
+                released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var setupReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var entry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (holdEntry) local.PendingEntry = entry;
+                else owner.WorkspaceBrowserSetup = _ => { setupReached.TrySetResult(); return released.Task; };
+                var entries = local.Entries; var logins = local.EntryPage!.Logins;
+                await owner.ActivateAsync(new(computer.Id));
+                if (holdEntry) await Until(() => local.Entries == entries + 1);
+                else await setupReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var window = Windows().Single(); var view = window.RetainedViews.Single();
+                var generation = window.SelectionGeneration;
+                var panel = Descendant<StartupPanel>(window)!;
+                panel.State.CheckElapsed(WorkspaceStartup.StallAfter); panel.Advance(StartupStage.LoadingWorkspace);
+                Require(window.StartupState == StartupStage.Stalled, "Settings regression did not stall startup.");
+                ClickStartupSettings(window);
+                Require(window.SelectionGeneration != generation && window.RegistrationId == computer.Id,
+                    "Offline Settings did not invalidate its pending startup selection.");
+                await OfflineSettingsInteractive(window);
+                Capture(window, directory, holdEntry ? "settings-pending-entry" : "settings-pending-webview");
+                if (holdEntry)
+                {
+                    local.PendingEntry = null;
+                    entry.SetResult(new Uri(binding.Origin + "/login#ticket=" + new string('d', 43)));
+                    await Until(() => view.InitialEntryAbandoned);
+                }
+                else { released.SetResult(); await Until(() => view.BrowserConfigured); }
+                Require(window.OfflineSettings && !window.StartupCurrent && local.EntryPage.Logins == logins
+                    && local.Entries == entries + (holdEntry ? 1 : 0) && local.Changes == changes,
+                    "Late startup replaced Offline Settings, navigated a discarded grant or mutated the service.");
+                window.Close(); owner.WorkspaceBrowserSetup = null;
+            }
+
+            // A failed selection can still retain another computer's live view.
+            await owner.ActivateAsync(new(remote.Id));
+            var retained = Windows().Single(); var remoteBrowser = await Ready(retained);
+            await remoteBrowser.CoreWebView2.ExecuteScriptAsync("window.settingsRetainedDraft='kept'");
+            local.FailNextObservationMessage = "Synthetic selection failure.";
+            await owner.SwitchComputer(retained, computer.Id);
+            Require(retained.StartupState == StartupStage.Failed, "The retained-computer regression did not fail startup.");
+            await owner.CheckLocalStatus(); // Ready no longer excuses routing into the other view.
+            ClickStartupSettings(retained);
+            await OfflineSettingsInteractive(retained);
+            Require(retained.RegistrationId == computer.Id && retained.Empty
+                && await remoteBrowser.CoreWebView2.ExecuteScriptAsync("settingsRetainedDraft") == "\"kept\"",
+                "Startup Settings targeted the retained other computer or changed its draft.");
+            retained.Close();
+
+            // Ordinary repeated Present of the identical selection is not a
+            // computer switch and must not abandon a single in-flight entry.
+            local.State = "running"; await owner.CheckLocalStatus();
+            var sameEntry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingEntry = sameEntry;
+            var entryCount = local.Entries;
+            await owner.ActivateAsync(new(computer.Id));
+            await Until(() => local.Entries == entryCount + 1);
+            var same = Windows().Single(); var sameView = same.RetainedViews.Single();
+            var sameGeneration = same.SelectionGeneration;
+            same.Present(computer);
+            Require(same.SelectionGeneration == sameGeneration && same.StartupCurrent,
+                "Present of the same computer invalidated its pending entry.");
+            local.PendingEntry = null;
+            sameEntry.SetResult(new Uri(binding.Origin + "/login#ticket=" + new string('e', 43)));
+            var sameBrowser = Descendant<WorkspaceBrowser>(same, visibleOnly: false)!;
+            await UntilScript(sameBrowser, "window.syntheticEntryReady", "true");
+            await sameBrowser.CoreWebView2.ExecuteScriptAsync("completeSyntheticEntry()");
+            await Ready(same);
+            Require(!sameView.InitialEntryAbandoned && local.Entries == entryCount + 1 && local.Changes == changes,
+                "Same-computer presentation abandoned or repeated its sign-in entry.");
+            same.Close();
+            File.WriteAllText(Path.Combine(directory, "startup-regressions.json"), JsonSerializer.Serialize(new {
+                staleRegistrationNewWindowSurvived = true, registrationChangedDuringSetupTerminal = true,
+                trayReadyThenStoppedObservations = 2, trayServiceMutations = local.Changes - changes,
+                pendingWebViewSettingsInteractive = true, pendingEntrySettingsInteractive = true,
+                failedStartupRetainedComputerSettings = true, sameComputerPendingEntryPreserved = true
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally
+        {
+            foreach (var window in Windows()) window.Close();
+            released.TrySetResult();
+            local.PendingObservation = null; local.PendingEntry = null; local.FailNextObservationMessage = null;
+            owner.WorkspaceBrowserSetup = null;
+            owner.Preferences.Services.RemoveAll(x => x.Id == stale.Id);
+            local.State = "running";
         }
     }
     private sealed class SyntheticEntryPage
@@ -1563,7 +2151,7 @@ internal static class WorkspaceChecks
                           const dragRegions = state.visible && r ? [{x:r.x + 180/state.scale,y:r.y,
                             width:Math.max(1,r.width - 180/state.scale),height:r.height}] : [];
                           window.lastHeaderLayout = {version:state.version,type:'layout',revision:state.revision,
-                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:'#18202A',
+                            viewport:{width:innerWidth,height:innerHeight},dragRegions,background:window.headerBackground ?? '#18202A',
                             settings:window.settingsOpen ? {group:window.settingsGroup} : null};
                           adapter.postMessage(window.lastHeaderLayout);
                         }
@@ -1603,7 +2191,22 @@ internal static class WorkspaceChecks
         catch (Exception error) when (error is OperationCanceledException or SocketException) { }
     }
     [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct CursorPoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public uint Flags; }
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(CursorPoint point);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern nint GetCapture();
+    [DllImport("user32.dll")] private static extern nint SetCapture(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint hwnd, ref CursorPoint point);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out CursorPoint point);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, int data, nuint extra);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out NativeRect value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out NativeRect value);
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int message, nint w, nint l);
 }

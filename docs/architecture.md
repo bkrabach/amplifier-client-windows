@@ -153,14 +153,46 @@ native workspace fixture additionally exercises real WebView2 admission, hidden-
 refusal, cancellation and native-owner recreation in one process with synthetic
 lifecycle receivers. It does not establish cross-process or real web-client recovery.
 
-`WorkspaceChrome` integrates the shared web header with real Windows controls.
-WebView2's composition control avoids a child-window surface covering DWM's
-caption buttons. `WindowChrome` keeps the resize border and DWM buttons; native
+`WorkspaceChrome` integrates the shared web header with native non-client controls.
+Composition alone does not keep DWM's caption pixels visible: the web page and
+WPF background can still paint over them. The browser/settings region is clipped
+to exclude the top-right caption strip. A sibling WPF visual draws font-independent
+Minimize, Maximize/Restore and Close vectors there, with light/dark, inactive,
+hover and pressed states. Its 36-DIP height and measured DWM width are also the
+geometry offered to the web client, independent of page zoom and monitor DPI.
+Windows retains HTMINBUTTON/HTMAXBUTTON/HTCLOSE and Snap hover. A bounded
+mouse-capture transaction supplies pressed feedback without DefWindowProc's
+modal caption loop starving WPF rendering; release on the same target calls the
+ordinary Windows system command, and release elsewhere cancels.
+Client releases use the message's signed coordinates, not the later global cursor.
+Capture loss clears only presentation; cancel/deactivation releases capture only
+when this window owns it. Stroke-edge guidelines retain one-device-pixel ink.
+Maximized integrated windows inset the entire content root by the measured
+per-monitor frame overhang, so both caption controls and web header remain fully
+inside the work area. The top-right screen corner remains a Close target.
+`WindowChrome` keeps the resize border; native
 non-client hit tests use only validated title-area drag rectangles, retaining
 Windows movement, double-click, system menu and Snap. WebView2 CSS non-client
 handling stays off so there is only one movement owner. The controls' measured
-bounds and page zoom determine the available CSS rectangle; no guessed button
-width or device-pixel-ratio-to-zoom conversion is used.
+bounds and page zoom determine the available CSS rectangle; device pixel ratio
+is never treated as browser zoom. Fullscreen removes both strip and reservation.
+
+An ordinary launch with no retained workspace shows a native startup panel before
+the installed owner's first read or service command. Reopening after Close uses
+the same path; an already open workspace is brought forward without reloading.
+Only real owner milestones change the status, and navigation completion retires
+the panel. A 45-second presentation deadline stops activity and exposes help and
+computer selection; it neither kills nor repeats an uncertain service command.
+Retry remains disabled while that original request is active. Closing the window
+or selecting another computer invalidates its pending navigation, not the service.
+Each window's selection generation fences both preparation results and browser-entry
+issuance/navigation. Browser construction can finish hidden without acquiring a
+grant; an entry already issued for an abandoned selection is discarded, never replayed.
+Already-open retained documents keep their drafts. Empty Settings/startup windows
+are reused for the same computer. Startup recovery keeps the exact installed-owner
+failure text and offers Open Settings, Retry, Troubleshooting and Choose another
+computer in that window; tray-only recovery retains its existing dialog.
+The panel uses the app's System theme, independently of Tempo's avatar Finish.
 
 The [shared presentation adapter](https://github.com/microsoft/amplifier-client-web/blob/main/docs/native-window.md)
 is the only web-message capability. `CoreWebView2.WebMessageReceived` is bound to

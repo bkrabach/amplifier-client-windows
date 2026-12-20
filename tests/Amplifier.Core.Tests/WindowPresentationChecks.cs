@@ -9,6 +9,59 @@ internal static class WindowPresentationChecks
         void Check(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
         void Assert(bool value) { if (!value) throw new Exception("Window presentation assertion failed."); }
         var title = new WindowRect(0, 0, 1000, 40);
+        Check("caption reservation matches the drawn strip at all supported DPI scales and zooms", () => {
+            foreach (var dpi in new[] { 1d, 1.25, 1.5, 2 })
+            foreach (var width in new[] { 1200d, 3840d })
+            foreach (var zoom in new[] { .8, 1, 1.25, 2 })
+            {
+                var viewDip = width / dpi;
+                var measuredCaptionPixels = 138 * dpi;
+                var area = WindowPresentation.TitleArea(viewDip, 800, measuredCaptionPixels / dpi, zoom, false);
+                Assert(area == new WindowRect(0, 0, (viewDip - 138) / zoom, 36 / zoom));
+                Assert(WindowPresentation.TitleArea(viewDip, 800, 138, zoom, true) == null);
+            }
+            foreach (var bad in new[] { 0d, -1, double.NaN, double.PositiveInfinity })
+                Assert(WindowPresentation.TitleArea(1200, 800, 138, bad, false) == null);
+            Assert(WindowPresentation.TitleArea(100, 800, 138, 1, false) == null);
+        });
+        Check("cold and reopened startup show an automatic opening state, never a primary computer picker", () => {
+            foreach (var reopen in new[] { false, true })
+            {
+                var state = new WorkspaceStartup();
+                Assert(state.Title == "Starting Amplifier…" && state.Busy && state.ShowComputerChoice);
+                Assert(state.Detail.Contains("No action needed"));
+                foreach (var stage in new[] { StartupStage.StartingLocalService, StartupStage.ConnectingLocal, StartupStage.LoadingWorkspace })
+                {
+                    state.Advance(stage);
+                    Assert(state.Stage == stage && state.Busy && state.ShowComputerChoice);
+                }
+                state.Advance(StartupStage.Ready);
+                Assert(!state.Busy && !state.ShowComputerChoice);
+                state.Advance(StartupStage.ConnectingLocal);
+                Assert(state.Stage == StartupStage.Ready);
+                _ = reopen; // Both activation paths create a fresh presentation, not a saved operation.
+            }
+        });
+        Check("startup deadlines stop activity without inventing progress or retrying commands", () => {
+            foreach (var stage in new[] { StartupStage.Starting, StartupStage.StartingLocalService, StartupStage.ConnectingLocal, StartupStage.LoadingWorkspace })
+            {
+                var state = new WorkspaceStartup();
+                state.Advance(stage);
+                Assert(!state.CheckElapsed(WorkspaceStartup.StallAfter - TimeSpan.FromMilliseconds(1)));
+                Assert(state.Stage == stage);
+                Assert(state.CheckElapsed(WorkspaceStartup.StallAfter));
+                Assert(state.Stage == StartupStage.Stalled && !state.Busy && state.ShowComputerChoice);
+                state.Advance(StartupStage.LoadingWorkspace);
+                Assert(state.Stage == StartupStage.Stalled);
+                state.Advance(StartupStage.Ready);
+                Assert(state.Stage == StartupStage.Ready);
+            }
+            var failed = new WorkspaceStartup();
+            failed.Advance(StartupStage.Failed);
+            Assert(!failed.Busy && !failed.CheckElapsed(TimeSpan.FromMinutes(5)));
+            failed.Advance(StartupStage.Ready);
+            Assert(failed.Stage == StartupStage.Failed);
+        });
         object Rect(double x = 0, double y = 0, double width = 100, double height = 30) => new { x, y, width, height };
         string Layout(object[]? rectangles = null, object? background = null, long revision = 7)
             => JsonSerializer.Serialize(new { version = 1, type = "layout", revision, viewport = new { width = 1200, height = 800 }, dragRegions = rectangles ?? [Rect()], background = background ?? "#123456" });

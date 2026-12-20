@@ -14,6 +14,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Runtime.InteropServices;
 
 namespace Amplifier.Windows;
 
@@ -30,6 +32,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     private bool preparingRestart;
     private bool committingRestart;
     private bool disposing;
+    internal bool DeferringInitialization { get; private set; }
     internal bool Restarting => restart != null;
     internal bool AllowClose => disposing || committingRestart;
     internal void InvalidateRestart()
@@ -100,7 +103,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         restart = null; restartCancellationRegistration.Dispose(); restartCancellation?.Dispose(); restartCancellation = null;
         foreach (var window in windows) window.FreezeForRestart(false);
     }
-    internal bool RestoreRestart()
+    internal bool RestoreRestart(bool deferInitialization = false)
     {
         if (owner.Preferences.WorkspaceRestart is not { } saved) return false;
         // Consume metadata through the same atomic owner before ordinary activation.
@@ -108,13 +111,30 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         var retained = saved.RetainedFor(owner.Preferences.Services);
         owner.Preferences.WorkspaceRestart = null;
         owner.Save();
+        DeferringInitialization = deferInitialization;
         foreach (var state in retained) Create(null, null, state.ChatWorkspace, state);
         return true;
     }
+    internal void ContinueRestore()
+    {
+        DeferringInitialization = false;
+        foreach (var window in windows) window.ContinueRestore();
+    }
     public bool HasWindow(string registrationId) => windows.Any(x => x.HasWorkspace(registrationId));
+    internal WorkspaceWindow? FindStartupWindow(Registration registration) => windows.LastOrDefault(x =>
+        x.StartupCurrent && x.SessionKey == WorkspacePolicy.SessionKey(registration));
     internal WorkspaceWindow? FindOfflineWindow(Registration registration) =>
         windows.LastOrDefault(x => x.OfflineSettings && x.RegistrationId == registration.Id
             && x.SessionKey == WorkspacePolicy.SessionKey(registration));
+    internal WorkspaceWindow BeginStartup(Registration registration, bool newWindow = false)
+    {
+        var key = WorkspacePolicy.SessionKey(registration);
+        var window = !newWindow ? windows.LastOrDefault(x => x.Empty && x.ChatWorkspace
+            && (x.RegistrationId == null || x.SessionKey == key)) : null;
+        window ??= Create(null, null, chatWorkspace: true);
+        window.BringForward();
+        return window;
+    }
     public bool Resume()
     {
         if (Restarting) return true;
@@ -186,6 +206,7 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
     {
         var window = new WorkspaceWindow(owner, this, registration, destination, chatWorkspace);
         if (restored != null) window.RestoreRestart(restored);
+        if (DeferringInitialization) window.ShowRestoredStartup();
         windows.Add(window);
         window.Activated += (_, _) => { if (!Restarting) { windows.Remove(window); windows.Add(window); } };
         window.Closed += (_, _) => windows.Remove(window);
@@ -205,6 +226,7 @@ internal sealed class WorkspaceWindow : Window
     private readonly WorkspaceWindows manager;
     private readonly Grid pages = new();
     private readonly Grid layout = new();
+    private readonly Grid browserRegion = new();
     private readonly Border settingsPane = new() { Visibility = Visibility.Collapsed, ClipToBounds = true };
     private readonly DockPanel settingsLayout = new();
     private readonly TextBlock offlineMessage = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 12, 16, 0) };
@@ -222,6 +244,82 @@ internal sealed class WorkspaceWindow : Window
     private readonly WorkspaceChrome chrome;
     private WorkspaceView? current;
     private bool closed;
+    private readonly WorkspaceSelection selection = new();
+    private StartupPanel? startup;
+    private Registration? startupRegistration;
+    internal bool StartupCurrent => !closed && startup != null && !offlineSettings;
+    internal bool StartupRequestPending => startup?.RequestPending == true;
+    internal long SelectionGeneration => selection.Generation;
+    internal bool SelectionCurrent(long generation) => selection.Current(generation) && !manager.Restarting;
+    internal string? StartupFailureMessage => startup?.FailureMessage;
+    internal StartupStage? StartupState => startup?.State.Stage;
+    internal event Func<Task>? StartupPainted;
+    internal async Task PaintStartup()
+    {
+        if (closed || startup == null) return;
+        var painted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frames = 0;
+        void Render(object? sender, EventArgs args) { if (++frames >= 2) painted.TrySetResult(); }
+        void Stop(object? sender, EventArgs args) => painted.TrySetCanceled();
+        CompositionTarget.Rendering += Render; Closed += Stop;
+        try
+        {
+            // A dispatcher yield alone can advance the text before the WPF
+            // render thread has submitted the first frame to DWM. Wait for a
+            // real frame boundary, not a fabricated startup-progress timer.
+            await painted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            DwmFlush();
+            if (!closed && startup?.State.Stage == StartupStage.Starting && StartupPainted is { } captured)
+                await captured();
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException) { }
+        finally { CompositionTarget.Rendering -= Render; Closed -= Stop; }
+    }
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    internal long BeginStartup(Registration registration)
+    {
+        if (closed || manager.Restarting) return selection.Generation;
+        var generation = selection.Begin();
+        current?.RetireChatLaunch(); current?.SuspendPresentation();
+        mountedSettings = null; offlineSettings = false; settingsContext = null;
+        pages.Visibility = Visibility.Hidden; settingsPane.Visibility = Visibility.Collapsed;
+        settings?.Hide(); chrome.Reset();
+        startupRegistration = registration;
+        startup?.Dispose();
+        if (startup != null) layout.Children.Remove(startup);
+        startup = new StartupPanel(() => _ = owner.RetryStartup(this, registration),
+            anchor => ShowStartupComputers(anchor), () => OpenSettings(), owner.OpenRepairGuide) { RequestPending = true };
+        startup.ThemeChanged += dark => chrome.StartupTheme(dark);
+        chrome.StartupTheme(startup.Dark);
+        layout.Children.Insert(layout.Children.Count - 1, startup);
+        Title = "Amplifier";
+        return generation;
+    }
+    internal void StartupLoading() { if (startup != null) startup.RequestPending = true; }
+    internal void StartupProgress(StartupStage stage) { if (!closed) startup?.Advance(stage); }
+    internal void StartupPrepared() { if (startup != null) startup.RequestPending = false; }
+    internal void StartupFailed(string message) { StartupPrepared(); startup?.Fail(message); }
+    internal void StartupReady(WorkspaceView view)
+    {
+        if (!IsCurrent(view) || startup == null) return;
+        startup.Advance(StartupStage.Ready); EndStartup();
+    }
+    private void EndStartup()
+    {
+        if (startup == null) return;
+        startup.Dispose(); layout.Children.Remove(startup); startup = null; startupRegistration = null;
+    }
+    internal void ShowRestoredStartup()
+    {
+        if (current != null && !offlineSettings) BeginStartup(current.Registration);
+    }
+    internal void ContinueRestore()
+    {
+        StartupLoading();
+        StartupProgress(StartupStage.LoadingWorkspace);
+        pages.Visibility = Visibility.Visible;
+        if (current != null) _ = current.InitializePresented();
+    }
     internal IEnumerable<WorkspaceView> RetainedViews => views.Values;
     internal void FreezeForRestart(bool frozen) => IsEnabled = !frozen;
     internal WorkspaceWindowState RestartState()
@@ -252,7 +350,7 @@ internal sealed class WorkspaceWindow : Window
         if (saved.Maximized) WindowState = WindowState.Maximized;
         if (saved.FullScreen) chrome.ToggleFullScreen();
     }
-    internal Registration? Registration => current?.Registration ?? settingsContext;
+    internal Registration? Registration => startupRegistration ?? current?.Registration ?? settingsContext;
     public string? RegistrationId => Registration?.Id;
     public string? SessionKey => Registration is { } selected ? WorkspacePolicy.SessionKey(selected) : null;
     public Uri? Destination => current?.Destination;
@@ -278,13 +376,16 @@ internal sealed class WorkspaceWindow : Window
         Width = Math.Max(MinWidth, Math.Min(1200, SystemParameters.WorkArea.Width - 24));
         Height = Math.Max(MinHeight, Math.Min(820, SystemParameters.WorkArea.Height - 24));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        layout.Children.Add(pages); layout.Children.Add(settingsPane); Content = layout;
+        browserRegion.Children.Add(pages); browserRegion.Children.Add(settingsPane);
+        layout.Children.Add(browserRegion);
+        var captions = new CaptionButtons(this) { IsHitTestVisible = false, SnapsToDevicePixels = true, Visibility = Visibility.Collapsed };
+        layout.Children.Add(captions); Content = layout;
         DockPanel.SetDock(offlineMessage, Dock.Top); settingsLayout.Children.Add(offlineMessage);
         DockPanel.SetDock(offlineActions, Dock.Top); settingsLayout.Children.Add(offlineActions);
         settingsPane.Child = settingsLayout;
         reconnect.Click += async (_, _) => await ReconnectSettings(); offlineActions.Children.Add(reconnect);
         viewRecovery.Click += (_, _) => current?.Recover(); offlineActions.Children.Add(viewRecovery);
-        chrome = new WorkspaceChrome(this, () => ShowComputers(), ShowCommands);
+        chrome = new WorkspaceChrome(this, layout, browserRegion, captions, () => ShowComputers(), ShowCommands);
         chrome.Changed += () => current?.RefreshPresentation();
         Item(commands, "_New window", () => { if (RegistrationId is { } id) owner.OpenComputer(id, newWindow: true); }, "Ctrl+N");
         Item(commands, "Open in default _browser", () => { if (Destination is { } target) owner.Open(target); }, "Ctrl+Shift+B");
@@ -300,7 +401,7 @@ internal sealed class WorkspaceWindow : Window
         if (registration != null) Present(registration, destination);
         owner.Changed += RefreshComputers;
         Closing += (_, e) => { if (manager.Restarting && !manager.AllowClose) e.Cancel = true; };
-        Closed += (_, _) => { closed = true; owner.Changed -= RefreshComputers; settings?.Dispose(); chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
+        Closed += (_, _) => { closed = true; selection.Close(); startup?.Dispose(); owner.Changed -= RefreshComputers; settings?.Dispose(); chrome.Dispose(); foreach (var view in views.Values) view.Dispose(); views.Clear(); };
     }
     private static void Item(ItemsControl parent, string name, Action action, string gesture = "")
     {
@@ -325,6 +426,11 @@ internal sealed class WorkspaceWindow : Window
         if (action != null) { e.Handled = true; action(); }
     }
     private void ShowCommands() => ShowMenu(commands, new Rect(12, 8, 1, 1));
+    private void ShowStartupComputers(FrameworkElement button)
+    {
+        RefreshComputers();
+        ShowMenu(computers, new Rect(button.TranslatePoint(new Point(), layout), button.RenderSize));
+    }
     internal void ShowComputers(WindowRect? anchor = null)
     {
         RefreshComputers();
@@ -337,7 +443,8 @@ internal sealed class WorkspaceWindow : Window
         menu.IsOpen = true;
     }
     internal WindowRect? TitleArea(WorkspaceView view) => chrome.UsableTitleArea(view.Root, view.Zoom);
-    internal bool IsCurrent(WorkspaceView view) => !closed && current == view;
+    internal bool IsCurrent(WorkspaceView view) => !closed && current == view
+        && (startupRegistration == null || WorkspacePolicy.SessionKey(startupRegistration) == view.SessionKey);
     internal bool HasLocalMaintenance(WorkspaceView view) => IsCurrent(view) && !offlineSettings
         && mountedSettings?.Group == WorkspaceSettingsSection.Updates && ShowingLocalSettings
         && owner.HasLocalMaintenance(view.Registration);
@@ -362,7 +469,8 @@ internal sealed class WorkspaceWindow : Window
     {
         if (closed) return;
         var selected = Registration;
-        if (selected == null || !owner.CanOpenHostSettings(selected) || current is { Available: false })
+        if (StartupCurrent || selected == null || !owner.CanOpenHostSettings(selected)
+            || (current is { } view && !(view.DocumentReady && view.Available)))
         {
             ShowOfflineSettings(section ?? WorkspaceSettingsSection.General);
             _ = owner.CheckLocalStatus(); return;
@@ -376,6 +484,12 @@ internal sealed class WorkspaceWindow : Window
     }
     private void ShowOfflineSettings(WorkspaceSettingsSection section)
     {
+        settingsContext = Registration;
+        // A pending selection must never expose the previously retained computer.
+        if (startupRegistration != null && current?.SessionKey != WorkspacePolicy.SessionKey(startupRegistration))
+        { current = null; }
+        selection.Begin();
+        EndStartup();
         mountedSettings = null; offlineSettings = true;
         current?.RetireChatLaunch(); current?.SuspendPresentation(); chrome.Reset(); pages.Visibility = Visibility.Hidden;
         LocalSettings.Hide(); settingsPane.Visibility = Visibility.Visible;
@@ -401,13 +515,14 @@ internal sealed class WorkspaceWindow : Window
     {
         var captured = Registration;
         var capturedView = current;
+        var capturedGeneration = selection.Generation;
         if (!CanReconnect || captured == null) return;
         reconnecting = true;
         reconnect.IsEnabled = false;
         try
         {
             if (checkLocalStatus) await owner.CheckLocalStatus();
-            if (closed || manager.Restarting || !offlineSettings || Registration != captured || current != capturedView
+            if (!SelectionCurrent(capturedGeneration) || !offlineSettings || Registration != captured || current != capturedView
                 || current is { CanReconnect: false } || !owner.CanOpenHostSettings(captured)) return;
             var target = WorkspacePolicy.SettingsDestination(captured, owner.Preferences.Services.SingleOrDefault(x => x.Id == captured.Id), LocalSettings.Section);
             offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
@@ -427,10 +542,16 @@ internal sealed class WorkspaceWindow : Window
         if (!IsCurrent(view) || !offlineSettings) return;
         offlineSettings = false; pages.Visibility = Visibility.Visible; ShowMountedSettings();
     }
-    public void Present(Registration registration, Uri? destination = null)
+    public void Present(Registration registration, Uri? destination = null) => Present(registration, destination, null);
+    internal void PresentPrepared(Registration registration, long generation) => Present(registration, null, generation);
+    private void Present(Registration registration, Uri? destination, long? prepared)
     {
         if (closed || manager.Restarting) return;
         var key = WorkspacePolicy.SessionKey(registration);
+        if (prepared is { } generation) { if (!SelectionCurrent(generation)) return; StartupLoading(); }
+        else if (offlineSettings || current?.SessionKey != key
+            || startupRegistration is { } pending && WorkspacePolicy.SessionKey(pending) != key)
+        { selection.Begin(); EndStartup(); }
         if (!views.TryGetValue(key, out var view))
         {
             view = new WorkspaceView(owner, manager, this, registration, destination ?? new Endpoint(registration.Address).Origin);
@@ -447,7 +568,9 @@ internal sealed class WorkspaceWindow : Window
         foreach (var saved in views.Values) saved.Root.Visibility = saved == current ? Visibility.Visible : Visibility.Collapsed;
         // Adding a view to a loaded tree can raise its visibility events before
         // it becomes current. Selection supplies the final initialization edge.
+        pages.Visibility = Visibility.Visible;
         _ = current.InitializePresented();
+        if (current.DocumentReady) EndStartup();
         if (!current.Available) ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General);
         RefreshComputers();
         current.RefreshPresentation();
@@ -471,10 +594,6 @@ internal sealed class WorkspaceWindow : Window
     {
         if (closed) return;
         try { await owner.SwitchComputer(this, computerId); }
-        catch (LocalServiceUnavailableException error)
-        {
-            await owner.PresentLocalRecoveryAsync(error.Message, () => SwitchComputerWithRecoveryAsync(computerId));
-        }
         catch (Exception error) { MessageBox.Show(error.Message, "Amplifier"); }
     }
     private void RefreshComputers()
@@ -482,7 +601,7 @@ internal sealed class WorkspaceWindow : Window
         if (closed) return;
         manager.RecheckRestart();
         var selected = owner.Preferences.Services.FirstOrDefault(x => x.Id == RegistrationId);
-        Title = (selected?.Label ?? Registration?.Label ?? "Settings") + " — Amplifier";
+        Title = (selected?.Label ?? Registration?.Label ?? startupRegistration?.Label ?? "Settings") + " — Amplifier";
         if (!offlineSettings && mountedSettings != null && RegistrationId == owner.Preferences.LocalInstallation?.RegistrationId
             && owner.LocalObservation is { Ready: false }) { ShowOfflineSettings(settings?.Section ?? WorkspaceSettingsSection.General); return; }
         if (offlineSettings) offlineMessage.Text = current?.FailureMessage ?? owner.LocalStatus;
@@ -515,8 +634,14 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 18, Margin = new Thickness(0, 0, 0, 18) };
     private bool disposed;
     private bool initialized;
+    private Task? browserSetup;
+    private bool initialEntryAbandoned;
+    internal bool InitialEntryAbandoned => initialEntryAbandoned;
+    internal bool BrowserConfigured => browserSetup?.IsCompletedSuccessfully == true;
+    private long entrySelection;
     private readonly bool restored;
     private bool documentReady;
+    internal bool DocumentReady => documentReady;
     internal string? FailureMessage { get; private set; }
     internal string? RecoveryLabel { get; private set; }
     private Action? recovery;
@@ -573,19 +698,85 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
     }
     internal async Task InitializePresented()
     {
-        if (disposed || initialized || !Root.IsVisible || !window.IsCurrent(this)) return;
+        if (disposed || initialized || manager.Restarting || manager.DeferringInitialization || !Root.IsVisible || !window.IsCurrent(this)) return;
         // Restored hidden views retain only their identity and browser-owned
         // recovery. Do not open a document or acquire an entry until selected.
         InvalidateViewRestart();
         initialized = true;
-        await Initialize();
-    }
-    private async Task Initialize()
-    {
+        if (!RegistrationCurrent)
+        {
+            ShowRegistrationChanged();
+            return;
+        }
+        if (initialEntryAbandoned)
+        {
+            ShowNotice("The computer changed while sign-in was opening. Close this window and reopen Amplifier. No sign-in request was repeated.");
+            return;
+        }
+        var generation = window.SelectionGeneration;
+        bool Current() => !disposed && RegistrationCurrent && window.IsCurrent(this) && window.SelectionCurrent(generation);
+        var issued = false;
+        var settled = false;
         ShowNotice("Opening Amplifier…", unavailable: false);
         try
         {
+            // Browser construction is authority-free and shared once. A late
+            // construction can finish hidden, but may not issue or navigate an
+            // entry for a superseded selection.
+            await (browserSetup ??= ConfigureBrowser());
+            if (!Current()) return;
+            issued = true;
+            var entry = await owner.LocalWorkspaceEntry(Registration, Destination, Current);
+            if (!Current()) return; // Discard the one-use grant; NEVER retry it.
+            entrySelection = generation;
+            pendingEntry = entry; enteringLocal = entry != null;
+            web.CoreWebView2.Navigate(entry?.AbsoluteUri ?? Destination.AbsoluteUri);
+            settled = true;
+            return;
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            if (Current())
+            {
+                settled = true;
+                ShowNotice("Install Microsoft Edge WebView2 Runtime to open Amplifier on this PC.", "Get WebView2", () => owner.Open(new Uri("https://developer.microsoft.com/microsoft-edge/webview2/")));
+            }
+        }
+        catch (Exception)
+        {
+            pendingEntry = null;
+            if (Current())
+            {
+                settled = true;
+                ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept.");
+            }
+        }
+        finally
+        {
+            if (!settled && !Current())
+            {
+                initialEntryAbandoned |= issued;
+                // A rebound/removed registration is terminal for this view. In
+                // particular, completed browserSetup must not cause synchronous
+                // recursive re-entry with a permanently false Current().
+                initialized = !RegistrationCurrent;
+                if (!disposed && initialized && window.IsCurrent(this)) ShowRegistrationChanged();
+                // A new explicit selection may already be waiting for this
+                // authority-free construction. Resume only that selection;
+                // an issued/uncertain entry instead presents recovery.
+                if (!disposed && RegistrationCurrent && Root.IsVisible && window.IsCurrent(this)
+                    && !manager.Restarting && !manager.DeferringInitialization)
+                    _ = InitializePresented();
+            }
+        }
+    }
+    private void ShowRegistrationChanged() =>
+        ShowNotice("This computer changed while its workspace was opening. Choose it again in Settings. Your existing windows and drafts are kept.");
+    private async Task ConfigureBrowser()
+    {
             var environment = await manager.Environment(Registration);
+            if (disposed) return;
+            if (owner.WorkspaceBrowserSetup is { } setup) await setup(Registration);
             if (disposed) return;
             await web.EnsureCoreWebView2Async(environment);
             if (disposed) return;
@@ -618,7 +809,8 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)) { e.Cancel = true; return; }
                 if (LocalBrowserEntry.HasTicket(target))
                 {
-                    var issuedHere = !e.IsRedirected && pendingEntry?.AbsoluteUri == target.AbsoluteUri;
+                    var issuedHere = !e.IsRedirected && window.SelectionCurrent(entrySelection) && window.IsCurrent(this)
+                        && pendingEntry?.AbsoluteUri == target.AbsoluteUri;
                     pendingEntry = null;
                     if (!issuedHere) { e.Cancel = true; return; }
                     BeginChatDocument();
@@ -671,6 +863,7 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                     FailureMessage = null; RecoveryLabel = null; recovery = null;
                     if (recovered) window.Recovered(this);
                     notice.Visibility = Visibility.Collapsed; web.Visibility = Visibility.Visible; documentReady = true; RefreshPresentation();
+                    window.StartupReady(this);
                     // Back/forward may restore a retained document without DOMContentLoaded.
                     if (chatDocument == null) await BindChatDocument();
                 }
@@ -682,22 +875,6 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                 else ShowNotice("Amplifier could not open this computer. Check that it is running and its certificate is trusted.", "Try again", () => core.Navigate(Destination.AbsoluteUri));
             };
             core.ProcessFailed += (_, _) => ShowNotice("This workspace stopped responding. Close this window and reopen Amplifier. Other windows and saved chats are kept.");
-            // The browser exists before the owner issues its short-lived entry.
-            // Retained views never reenter initialization or request another one.
-            var entry = await owner.LocalWorkspaceEntry(Registration, Destination);
-            if (disposed) return;
-            pendingEntry = entry; enteringLocal = entry != null;
-            core.Navigate(entry?.AbsoluteUri ?? Destination.AbsoluteUri);
-        }
-        catch (WebView2RuntimeNotFoundException)
-        {
-            ShowNotice("Install Microsoft Edge WebView2 Runtime to open Amplifier on this PC.", "Get WebView2", () => owner.Open(new Uri("https://developer.microsoft.com/microsoft-edge/webview2/")));
-        }
-        catch (Exception)
-        {
-            pendingEntry = null;
-            if (!disposed) ShowNotice("Amplifier could not open its workspace. Close this window and try again. Your saved sign-ins and chats are kept.");
-        }
     }
     public void Back() { if (!enteringLocal && web.CoreWebView2?.CanGoBack == true) web.CoreWebView2.GoBack(); }
     public void Forward() { if (!enteringLocal && web.CoreWebView2?.CanGoForward == true) web.CoreWebView2.GoForward(); }
@@ -884,6 +1061,8 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
             await core.ExecuteScriptAsync($$"""
                 (() => {
                   if (window !== window.top || location.origin !== {{origin}}) return;
+                  if ((window.__amplifierWindowPendingRevision ?? -1) > {{revokedAt}}) return;
+                  window.__amplifierWindowPendingRevision = {{revokedAt}};
                   const state = window.amplifierWindow?.getState?.();
                   if (state && state.revision < {{revokedAt}}) {
                     window.amplifierWindow = null;
@@ -919,9 +1098,22 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
                 (() => {
                   if (window !== window.top || location.origin !== {{origin}}) return;
                   const state = Object.freeze({{state}});
-                  window.amplifierWindow = Object.freeze({version: 3, getState: () => state,
-                    postMessage: message => window.chrome.webview.postMessage(message)});
-                  window.dispatchEvent(new Event('amplifier-window-changed'));
+                  const width = {{JsonSerializer.Serialize(web.ActualWidth / Zoom)}};
+                  const height = {{JsonSerializer.Serialize(web.ActualHeight / Zoom)}};
+                  if ((window.__amplifierWindowPendingRevision ?? -1) > state.revision) return;
+                  window.__amplifierWindowPendingRevision = state.revision;
+                  const publish = () => {
+                    if (window.__amplifierWindowPendingRevision !== state.revision) return;
+                    // Native maximize/fullscreen can reach WPF before Chromium's
+                    // viewport. Never pair new drag geometry with that old size.
+                    if (Math.abs(innerWidth - width) > 2 || Math.abs(innerHeight - height) > 2) {
+                      requestAnimationFrame(publish); return;
+                    }
+                    window.amplifierWindow = Object.freeze({version: 3, getState: () => state,
+                      postMessage: message => window.chrome.webview.postMessage(message)});
+                    window.dispatchEvent(new Event('amplifier-window-changed'));
+                  };
+                  publish();
                 })();
                 """);
         }
