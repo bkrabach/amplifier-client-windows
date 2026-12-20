@@ -469,7 +469,8 @@ internal sealed class WorkspaceWindow : Window
     {
         if (closed) return;
         var selected = Registration;
-        if (selected == null || !owner.CanOpenHostSettings(selected) || current is { Available: false })
+        if (StartupCurrent || selected == null || !owner.CanOpenHostSettings(selected)
+            || current is not { DocumentReady: true, Available: true })
         {
             ShowOfflineSettings(section ?? WorkspaceSettingsSection.General);
             _ = owner.CheckLocalStatus(); return;
@@ -546,9 +547,11 @@ internal sealed class WorkspaceWindow : Window
     private void Present(Registration registration, Uri? destination, long? prepared)
     {
         if (closed || manager.Restarting) return;
-        if (prepared is { } generation) { if (!SelectionCurrent(generation)) return; StartupLoading(); }
-        else { selection.Begin(); EndStartup(); }
         var key = WorkspacePolicy.SessionKey(registration);
+        if (prepared is { } generation) { if (!SelectionCurrent(generation)) return; StartupLoading(); }
+        else if (offlineSettings || current?.SessionKey != key
+            || startupRegistration is { } pending && WorkspacePolicy.SessionKey(pending) != key)
+        { selection.Begin(); EndStartup(); }
         if (!views.TryGetValue(key, out var view))
         {
             view = new WorkspaceView(owner, manager, this, registration, destination ?? new Endpoint(registration.Address).Origin);
@@ -700,6 +703,11 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
         // recovery. Do not open a document or acquire an entry until selected.
         InvalidateViewRestart();
         initialized = true;
+        if (!RegistrationCurrent)
+        {
+            ShowRegistrationChanged();
+            return;
+        }
         if (initialEntryAbandoned)
         {
             ShowNotice("The computer changed while sign-in was opening. Close this window and reopen Amplifier. No sign-in request was repeated.");
@@ -748,15 +756,22 @@ internal sealed class WorkspaceView : IDisposable, IRestartView
             if (!settled && !Current())
             {
                 initialEntryAbandoned |= issued;
-                initialized = false;
+                // A rebound/removed registration is terminal for this view. In
+                // particular, completed browserSetup must not cause synchronous
+                // recursive re-entry with a permanently false Current().
+                initialized = !RegistrationCurrent;
+                if (!disposed && initialized && window.IsCurrent(this)) ShowRegistrationChanged();
                 // A new explicit selection may already be waiting for this
                 // authority-free construction. Resume only that selection;
                 // an issued/uncertain entry instead presents recovery.
-                if (!disposed && window.IsCurrent(this) && !manager.Restarting && !manager.DeferringInitialization)
+                if (!disposed && RegistrationCurrent && Root.IsVisible && window.IsCurrent(this)
+                    && !manager.Restarting && !manager.DeferringInitialization)
                     _ = InitializePresented();
             }
         }
     }
+    private void ShowRegistrationChanged() =>
+        ShowNotice("This computer changed while its workspace was opening. Choose it again in Settings. Your existing windows and drafts are kept.");
     private async Task ConfigureBrowser()
     {
             var environment = await manager.Environment(Registration);

@@ -426,6 +426,7 @@ internal static class WorkspaceChecks
             settingsWindow.Close();
             await LocalStaleRecoveryNative(owner, local, localComputer, first);
             await SelectionRacesNative(owner, local, localComputer, first);
+            await StartupRecoveryRegressions(owner, local, localComputer, first, state, resultDirectory);
             await ChatAdapterNative(owner, first, state);
             owner = await RestartWorkspaceNative(owner, first, other, state, local);
             await NativeUpdateWorkspace(owner, first, state, local);
@@ -480,6 +481,8 @@ internal static class WorkspaceChecks
                 syntheticNativeReadCommandAdmission = failure == null,
                 selectionGenerationRaces = failure == null, pendingBrowserEntryFenced = failure == null,
                 startupRecoveryWindowReuse = failure == null, captionCaptureTransactions = failure == null,
+                staleRegistrationTerminal = failure == null, observeOnlyStartupRetry = failure == null,
+                stalledStartupOfflineSettings = failure == null, sameComputerPendingEntryPreserved = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and HTTP loopback pages; fake local owner, update helper and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account, managed service, native update COMMIT or two-process restart acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
@@ -1772,6 +1775,186 @@ internal static class WorkspaceChecks
             local.PendingObservation = null; local.PendingEntry = null;
             owner.WorkspaceBrowserSetup = null; owner.RecoveryPrompt = null;
             owner.Preferences.LocalInstallation = binding; local.State = "running";
+        }
+    }
+    private static void ClickStartupSettings(WorkspaceWindow window)
+    {
+        var panel = Descendant<StartupPanel>(window) ?? throw new InvalidDataException("The startup recovery panel is missing.");
+        var button = Descendant<System.Windows.Controls.Button>(panel, predicate: x => x.Content as string == "Open Settings")
+            ?? throw new InvalidDataException("Startup Open Settings is not visible.");
+        Require(button.IsEnabled, "Startup Open Settings is disabled.");
+        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        Require(window.OfflineSettings && window.HasSeparatePane && !window.StartupCurrent,
+            "Startup Open Settings did not immediately reveal same-window Offline Settings.");
+    }
+    private static async Task OfflineSettingsInteractive(WorkspaceWindow window)
+    {
+        await Until(() => window.LocalSettings.Browser?.CoreWebView2 != null);
+        var core = window.LocalSettings.Browser!.CoreWebView2;
+        await UntilScript(core, "document.querySelectorAll('[data-settings-section]').length", "6");
+        await core.ExecuteScriptAsync("document.querySelector('[data-settings-section=privacy]').click()");
+        await Until(() => window.LocalSettings.Section == WorkspaceSettingsSection.Privacy);
+    }
+    private static async Task StartupRecoveryRegressions(ClientController owner, SyntheticInstalledService local,
+        Registration computer, Registration remote, string state, string directory)
+    {
+        Require(Windows().Length == 0, "Startup regressions need independent synthetic windows.");
+        var changes = local.Changes;
+        var binding = owner.Preferences.LocalInstallation!;
+        var stale = new Registration(Guid.NewGuid().ToString("N"), remote.Address, "Rebound account");
+        owner.Preferences.Services.Add(stale);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            using (var manager = new WorkspaceWindows(owner, Path.Combine(state, "stale-registration")))
+            {
+                manager.Open(stale, newWindow: true);
+                var original = Windows().Single(); var browser = await Ready(original);
+                await browser.CoreWebView2.ExecuteScriptAsync("window.staleRegistrationDraft='kept'");
+                var rebound = stale with { HostIdentity = "synthetic-rebound-host" };
+                owner.Preferences.Services[owner.Preferences.Services.IndexOf(stale)] = rebound;
+                // NewWindowRequested captures the old view's registration after
+                // Tempo pairing has changed the saved session key.
+                manager.Open(stale, new Uri(stale.Address + "/?chat=from-stale-view"), newWindow: true);
+                var rejected = Windows().Single(x => x != original);
+                await Until(() => rejected.OfflineSettings);
+                var invalid = rejected.RetainedViews.Single();
+                for (var i = 0; i < 3; i++) await invalid.InitializePresented();
+                Require(!invalid.RegistrationCurrent && !invalid.BrowserConfigured
+                    && invalid.FailureMessage?.Contains("Choose it again in Settings", StringComparison.Ordinal) == true
+                    && await browser.CoreWebView2.ExecuteScriptAsync("staleRegistrationDraft") == "\"kept\"",
+                    "A stale-registration new window recursed, initialized an obsolete session or changed the old draft.");
+                rejected.Close();
+
+                var setupReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                owner.WorkspaceBrowserSetup = _ => { setupReached.TrySetResult(); return released.Task; };
+                manager.Open(rebound, newWindow: true);
+                var pending = Windows().Single(x => x != original);
+                await setupReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                owner.Preferences.Services[owner.Preferences.Services.IndexOf(rebound)] = rebound with { HostIdentity = "synthetic-new-host" };
+                released.SetResult();
+                await Until(() => pending.OfflineSettings);
+                Require(pending.RetainedViews.Single().FailureMessage?.Contains("Choose it again in Settings", StringComparison.Ordinal) == true,
+                    "A registration changed during browser setup re-entered initialization.");
+                owner.WorkspaceBrowserSetup = null;
+            }
+
+            // The first tray observation is ready. A second observation would
+            // see stopped and, on the old RetryStartup path, issue Start.
+            local.FailNextObservationMessage = "Synthetic initial readiness failure.";
+            await owner.ActivateAsync(new(computer.Id));
+            var retryWindow = Windows().Single();
+            Require(retryWindow.StartupState == StartupStage.Failed, "Tray regression did not begin with failed startup.");
+            var ready = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingObservation = ready; local.State = "stopped";
+            var beforeObservations = local.Observations;
+            var beforeEntries = local.Entries;
+            released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retrySetup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            owner.WorkspaceBrowserSetup = _ => { retrySetup.TrySetResult(); return released.Task; };
+            var retry = owner.RetryLocalConnection();
+            await Until(() => local.Observations == beforeObservations + 1);
+            local.PendingObservation = null;
+            ready.SetResult(new(binding.Home, binding.Origin, "running", true));
+            await retry;
+            await retrySetup.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(local.Observations == beforeObservations + 1 && local.State == "stopped" && local.Changes == changes,
+                "Tray startup Retry re-entered auto-start preparation after verified readiness.");
+            await owner.CheckLocalStatus(); // Consume the next, stopped observation.
+            Require(local.Observations == beforeObservations + 2 && owner.LocalObservation?.State == "stopped"
+                && local.Changes == changes && local.Entries == beforeEntries,
+                "Ready-to-stopped tray recovery mutated the service.");
+            retryWindow.Close(); released.SetResult(); owner.WorkspaceBrowserSetup = null;
+
+            // Offline Settings must be usable while either authority-free
+            // WebView2 setup or one-use browser-entry issuance is still pending.
+            foreach (var holdEntry in new[] { false, true })
+            {
+                local.State = "running"; await owner.CheckLocalStatus();
+                released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var setupReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var entry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (holdEntry) local.PendingEntry = entry;
+                else owner.WorkspaceBrowserSetup = _ => { setupReached.TrySetResult(); return released.Task; };
+                var entries = local.Entries; var logins = local.EntryPage!.Logins;
+                await owner.ActivateAsync(new(computer.Id));
+                if (holdEntry) await Until(() => local.Entries == entries + 1);
+                else await setupReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var window = Windows().Single(); var view = window.RetainedViews.Single();
+                var generation = window.SelectionGeneration;
+                var panel = Descendant<StartupPanel>(window)!;
+                panel.State.CheckElapsed(WorkspaceStartup.StallAfter); panel.Advance(StartupStage.LoadingWorkspace);
+                Require(window.StartupState == StartupStage.Stalled, "Settings regression did not stall startup.");
+                ClickStartupSettings(window);
+                Require(window.SelectionGeneration != generation && window.RegistrationId == computer.Id,
+                    "Offline Settings did not invalidate its pending startup selection.");
+                await OfflineSettingsInteractive(window);
+                Capture(window, directory, holdEntry ? "settings-pending-entry" : "settings-pending-webview");
+                if (holdEntry)
+                {
+                    local.PendingEntry = null;
+                    entry.SetResult(new Uri(binding.Origin + "/login#ticket=" + new string('d', 43)));
+                    await Until(() => view.InitialEntryAbandoned);
+                }
+                else { released.SetResult(); await Until(() => view.BrowserConfigured); }
+                Require(window.OfflineSettings && !window.StartupCurrent && local.EntryPage.Logins == logins
+                    && local.Entries == entries + (holdEntry ? 1 : 0) && local.Changes == changes,
+                    "Late startup replaced Offline Settings, navigated a discarded grant or mutated the service.");
+                window.Close(); owner.WorkspaceBrowserSetup = null;
+            }
+
+            // A failed selection can still retain another computer's live view.
+            await owner.ActivateAsync(new(remote.Id));
+            var retained = Windows().Single(); var remoteBrowser = await Ready(retained);
+            await remoteBrowser.CoreWebView2.ExecuteScriptAsync("window.settingsRetainedDraft='kept'");
+            local.FailNextObservationMessage = "Synthetic selection failure.";
+            await owner.SwitchComputer(retained, computer.Id);
+            Require(retained.StartupState == StartupStage.Failed, "The retained-computer regression did not fail startup.");
+            await owner.CheckLocalStatus(); // Ready no longer excuses routing into the other view.
+            ClickStartupSettings(retained);
+            await OfflineSettingsInteractive(retained);
+            Require(retained.RegistrationId == computer.Id && retained.Empty
+                && await remoteBrowser.CoreWebView2.ExecuteScriptAsync("settingsRetainedDraft") == "\"kept\"",
+                "Startup Settings targeted the retained other computer or changed its draft.");
+            retained.Close();
+
+            // Ordinary repeated Present of the identical selection is not a
+            // computer switch and must not abandon a single in-flight entry.
+            local.State = "running"; await owner.CheckLocalStatus();
+            var sameEntry = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingEntry = sameEntry;
+            var entryCount = local.Entries;
+            await owner.ActivateAsync(new(computer.Id));
+            await Until(() => local.Entries == entryCount + 1);
+            var same = Windows().Single(); var sameView = same.RetainedViews.Single();
+            var sameGeneration = same.SelectionGeneration;
+            same.Present(computer);
+            Require(same.SelectionGeneration == sameGeneration && same.StartupCurrent,
+                "Present of the same computer invalidated its pending entry.");
+            local.PendingEntry = null;
+            sameEntry.SetResult(new Uri(binding.Origin + "/login#ticket=" + new string('e', 43)));
+            var sameBrowser = Descendant<WorkspaceBrowser>(same, visibleOnly: false)!;
+            await UntilScript(sameBrowser, "window.syntheticEntryReady", "true");
+            await sameBrowser.CoreWebView2.ExecuteScriptAsync("completeSyntheticEntry()");
+            await Ready(same);
+            Require(!sameView.InitialEntryAbandoned && local.Entries == entryCount + 1 && local.Changes == changes,
+                "Same-computer presentation abandoned or repeated its sign-in entry.");
+            same.Close();
+            File.WriteAllText(Path.Combine(directory, "startup-regressions.json"), JsonSerializer.Serialize(new {
+                staleRegistrationNewWindowSurvived = true, registrationChangedDuringSetupTerminal = true,
+                trayReadyThenStoppedObservations = 2, trayServiceMutations = local.Changes - changes,
+                pendingWebViewSettingsInteractive = true, pendingEntrySettingsInteractive = true,
+                failedStartupRetainedComputerSettings = true, sameComputerPendingEntryPreserved = true
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally
+        {
+            foreach (var window in Windows()) window.Close();
+            released.TrySetResult();
+            local.PendingObservation = null; local.PendingEntry = null; local.FailNextObservationMessage = null;
+            owner.WorkspaceBrowserSetup = null;
+            owner.Preferences.Services.RemoveAll(x => x.Id == stale.Id);
+            local.State = "running";
         }
     }
     private sealed class SyntheticEntryPage

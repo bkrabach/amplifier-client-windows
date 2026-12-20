@@ -299,7 +299,15 @@ internal sealed class ClientController : IDisposable
         {
             startupWindow.BringForward();
             if (startupWindow.StartupRequestPending) return;
-            if (LocalObservation is { Ready: true }) await RetryStartup(startupWindow, selected);
+            if (LocalObservation is { Ready: true })
+            {
+                // Tray recovery is observe-only. Reuse this verified readiness;
+                // SelectComputer/RetryStartup may auto-start a stopped service.
+                var generation = startupWindow.BeginStartup(selected);
+                startupWindow.StartupPrepared();
+                startupWindow.StartupProgress(StartupStage.LoadingWorkspace);
+                startupWindow.PresentPrepared(selected, generation);
+            }
             else startupWindow.StartupFailed(LocalServiceMessage ?? LocalStatus);
             return;
         }
