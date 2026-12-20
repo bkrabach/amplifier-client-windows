@@ -175,6 +175,44 @@ internal static class WorkspaceChecks
             Reject(() => LocalServiceIntent.Begin(saved, "restart", stopped));
             Reject(() => LocalServiceIntent.Begin(installation, "repair", running));
         });
+        Check("selection generations fence delayed local success and failure after a remote selection", () =>
+        {
+            foreach (var failed in new[] { false, true })
+            {
+                var selection = new WorkspaceSelection();
+                var local = selection.Begin();
+                var pending = new TaskCompletionSource<bool>();
+                var selected = "remote";
+                async Task Complete()
+                {
+                    try { await pending.Task; if (selection.Current(local)) selected = "local"; }
+                    catch { if (selection.Current(local)) selected = "local-failure"; }
+                }
+                var completion = Complete();
+                var remote = selection.Begin();
+                if (failed) pending.SetException(new IOException("late local observation")); else pending.SetResult(true);
+                completion.GetAwaiter().GetResult();
+                Assert(selection.Current(remote) && !selection.Current(local) && selected == "remote");
+                selection.Close(); Assert(!selection.Current(remote));
+            }
+        });
+        Check("browser entry must be fenced both before issuance and after its delayed reply", () =>
+        {
+            var selection = new WorkspaceSelection();
+            var local = selection.Begin(); var issued = 0; var navigated = 0;
+            var pending = new TaskCompletionSource<bool>();
+            async Task Entry()
+            {
+                if (!selection.Current(local)) return;
+                issued++;
+                await pending.Task;
+                if (selection.Current(local)) navigated++;
+            }
+            var entry = Entry(); selection.Begin(); pending.SetResult(true);
+            entry.GetAwaiter().GetResult();
+            Entry().GetAwaiter().GetResult();
+            Assert(issued == 1 && navigated == 0);
+        });
         return count;
     }
 }

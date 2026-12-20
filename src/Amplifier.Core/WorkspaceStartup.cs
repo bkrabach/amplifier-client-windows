@@ -2,6 +2,16 @@ namespace Amplifier.Core;
 
 public enum StartupStage { Starting, StartingLocalService, ConnectingLocal, LoadingWorkspace, Ready, Stalled, Failed }
 
+/// A window selection, not a service-operation cancellation or retry token.
+public sealed class WorkspaceSelection
+{
+    public long Generation { get; private set; }
+    private bool closed;
+    public long Begin() => ++Generation;
+    public bool Current(long generation) => !closed && generation == Generation;
+    public void Close() { closed = true; ++Generation; }
+}
+
 /// Presentation only. A timeout never cancels or repeats an installed service command.
 public sealed class WorkspaceStartup
 {

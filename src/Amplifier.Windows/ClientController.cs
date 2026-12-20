@@ -47,6 +47,7 @@ internal sealed class ClientController : IDisposable
     private bool PassiveLocalCheckActive => localStatusCheck != null;
     private LocalRecoveryDialog? recoveryDialog;
     internal Func<string, Task<LocalRecoveryChoice>>? RecoveryPrompt { get; set; }
+    internal Func<Registration, Task>? WorkspaceBrowserSetup { get; set; }
     private bool nativeBusy, nativeReading;
     private readonly HashSet<object> nativeObservers = new();
     private CancellationTokenSource? nativeObservation, nativeRestart;
@@ -186,23 +187,18 @@ internal sealed class ClientController : IDisposable
         }
         if (activation.Background) { await CheckLocalStatus(); return; }
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
-        WorkspaceWindow? opening = null;
         try
         {
             if (activation.ComputerId == null && activation.ChatId == null && !activation.NewWindow
                 && workspaces.Resume()) return;
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
+            if (!activation.NewWindow && activation.ChatId == null && workspaces.FindStartupWindow(selected) is { } pending)
+            { pending.BringForward(); return; }
             if (activation.ChatId == null && !workspaces.HasWindow(selected.Id))
             {
-                opening = workspaces.BeginStartup(selected);
-                // Present and paint before invoking the installed owner or WebView2.
-                await opening.PaintStartup();
-                if (!opening.StartupCurrent) return;
-                await PrepareComputer(selected, opening.StartupProgress);
-                if (!opening.StartupCurrent) return; // Closed or switched: no late navigation.
-                opening.StartupPrepared();
-                opening.StartupProgress(StartupStage.LoadingWorkspace);
-                opening.Present(selected);
+                var opening = workspaces.BeginStartup(selected, activation.NewWindow);
+                // Repeated activation brings forward the same pending/failure panel.
+                if (!opening.StartupRequestPending) await SelectComputer(opening, selected);
                 return;
             }
             await PrepareComputer(selected);
@@ -211,13 +207,11 @@ internal sealed class ClientController : IDisposable
         }
         catch (LocalServiceUnavailableException error)
         {
-            if (opening != null) opening.StartupFailed(error.Message);
-            else await PresentLocalRecoveryAsync(error.Message, () => ActivateAsync(activation));
+            await PresentLocalRecoveryAsync(error.Message, () => ActivateAsync(activation));
         }
         catch (Exception error)
         {
-            if (opening != null) opening.StartupFailed(error.Message);
-            else MessageBox.Show(error.Message, "Amplifier");
+            MessageBox.Show(error.Message, "Amplifier");
         }
     }
     internal async Task PresentLocalRecoveryAsync(string message, Func<Task> onRetry)
@@ -301,6 +295,14 @@ internal sealed class ClientController : IDisposable
             || Preferences.LocalInstallation is not { } verified || verified.RegistrationId != registrationId) return;
         var selected = Preferences.Services.SingleOrDefault(x => x.Id == verified.RegistrationId);
         if (selected == null) return;
+        if (workspaces.FindStartupWindow(selected) is { } startupWindow)
+        {
+            startupWindow.BringForward();
+            if (startupWindow.StartupRequestPending) return;
+            if (LocalObservation is { Ready: true }) await RetryStartup(startupWindow, selected);
+            else startupWindow.StartupFailed(LocalServiceMessage ?? LocalStatus);
+            return;
+        }
         if (workspaces.FindOfflineWindow(selected) is { } offlineWindow)
         {
             offlineWindow.BringForward();
@@ -528,11 +530,11 @@ internal sealed class ClientController : IDisposable
     }
     public void OpenDefault() => Activate(new());
     public void OpenComputer(string id, bool newWindow = false) => Activate(new(id, NewWindow: newWindow));
-    internal async Task<Uri?> LocalWorkspaceEntry(Registration registration, Uri destination)
+    internal async Task<Uri?> LocalWorkspaceEntry(Registration registration, Uri destination, Func<bool>? selectionCurrent = null)
     {
         var binding = Preferences.LocalInstallation;
         if (binding == null || binding.RegistrationId != registration.Id) return null;
-        bool Unchanged() => !disposed && !localBusy && LocalObservation?.Ready == true
+        bool Unchanged() => !disposed && (selectionCurrent?.Invoke() ?? true) && !localBusy && LocalObservation?.Ready == true
             && ReferenceEquals(Preferences.LocalInstallation, binding)
             && Preferences.Services.Any(x => x.Id == registration.Id && x.Address == registration.Address
                 && x.HostIdentity == registration.HostIdentity)
@@ -543,19 +545,29 @@ internal sealed class ClientController : IDisposable
         if (!Unchanged()) throw new InvalidOperationException("The local computer changed while it was opening.");
         return entry;
     }
-    internal async void RetryStartup(WorkspaceWindow window, Registration selected)
+    internal async Task RetryStartup(WorkspaceWindow window, Registration selected)
     {
-        if (!window.StartupCurrent) return;
-        window.BeginStartup(selected);
+        if (!window.StartupCurrent || window.StartupRequestPending) return;
+        await SelectComputer(window, selected);
+    }
+    private async Task SelectComputer(WorkspaceWindow window, Registration selected)
+    {
+        var generation = window.BeginStartup(selected);
+        bool Current() => window.SelectionCurrent(generation);
         try
         {
             await window.PaintStartup();
-            if (!window.StartupCurrent) return;
-            await PrepareComputer(selected, window.StartupProgress);
-            if (!window.StartupCurrent) return;
-            window.StartupPrepared(); window.StartupProgress(StartupStage.LoadingWorkspace); window.Present(selected);
+            if (!Current()) return;
+            await PrepareComputer(selected, stage => { if (Current()) window.StartupProgress(stage); });
+            if (!Current()) return;
+            window.StartupPrepared();
+            window.StartupProgress(StartupStage.LoadingWorkspace);
+            window.PresentPrepared(selected, generation);
         }
-        catch (Exception) { window.StartupFailed(); }
+        catch (Exception error)
+        {
+            if (Current()) window.StartupFailed(error.Message);
+        }
     }
     private async Task PrepareComputer(Registration selected, Action<StartupStage>? progress = null)
     {
@@ -574,9 +586,7 @@ internal sealed class ClientController : IDisposable
     internal async Task SwitchComputer(WorkspaceWindow window, string id)
     {
         var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, id);
-        window.CancelStartup();
-        await PrepareComputer(selected);
-        window.Present(selected);
+        await SelectComputer(window, selected);
     }
     public void OpenChat(NoticeRow row)
     {

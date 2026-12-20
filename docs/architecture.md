@@ -164,6 +164,12 @@ Windows retains HTMINBUTTON/HTMAXBUTTON/HTCLOSE and Snap hover. A bounded
 mouse-capture transaction supplies pressed feedback without DefWindowProc's
 modal caption loop starving WPF rendering; release on the same target calls the
 ordinary Windows system command, and release elsewhere cancels.
+Client releases use the message's signed coordinates, not the later global cursor.
+Capture loss clears only presentation; cancel/deactivation releases capture only
+when this window owns it. Stroke-edge guidelines retain one-device-pixel ink.
+Maximized integrated windows inset the entire content root by the measured
+per-monitor frame overhang, so both caption controls and web header remain fully
+inside the work area. The top-right screen corner remains a Close target.
 `WindowChrome` keeps the resize border; native
 non-client hit tests use only validated title-area drag rectangles, retaining
 Windows movement, double-click, system menu and Snap. WebView2 CSS non-client
@@ -179,6 +185,14 @@ the panel. A 45-second presentation deadline stops activity and exposes help and
 computer selection; it neither kills nor repeats an uncertain service command.
 Retry remains disabled while that original request is active. Closing the window
 or selecting another computer invalidates its pending navigation, not the service.
+Each window's selection generation fences both preparation results and browser-entry
+issuance/navigation. Browser construction can finish hidden without acquiring a
+grant; an entry already issued for an abandoned selection is discarded, never replayed.
+Already-open retained documents keep their drafts. Empty Settings/startup windows
+are reused for the same computer. Startup recovery keeps the exact installed-owner
+failure text and offers Open Settings, Retry, Troubleshooting and Choose another
+computer in that window; tray-only recovery retains its existing dialog.
+The panel uses the app's System theme, independently of Tempo's avatar Finish.
 
 The [shared presentation adapter](https://github.com/microsoft/amplifier-client-web/blob/main/docs/native-window.md)
 is the only web-message capability. `CoreWebView2.WebMessageReceived` is bound to
