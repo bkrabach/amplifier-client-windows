@@ -334,6 +334,23 @@ internal static class WorkspaceChecks
             local.Origin = managed.Origin; await owner.CheckLocalStatus();
             localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
             owner.Prefer(localComputer);
+            Require(Windows().Length == 0 && owner.CanOpenHostSettings(localComputer),
+                "Empty-window Settings needs no workspace windows and a ready preferred host.");
+            owner.OpenSettings();
+            var freshSettings = Windows().Single();
+            Require(!freshSettings.Empty && !freshSettings.OfflineSettings
+                && freshSettings.RegistrationId == owner.Preferences.PreferredId
+                && freshSettings.RetainedViews.Single().Registration == localComputer,
+                "Settings without an open window chose Offline Settings or lost the preferred host view.");
+            WorkspaceBrowser? freshSettingsView = null;
+            await Until(() => (freshSettingsView = Descendant<WorkspaceBrowser>(freshSettings))?.CoreWebView2 != null);
+            await UntilScript(freshSettingsView!, "window.syntheticEntryReady", "true");
+            await freshSettingsView!.CoreWebView2.ExecuteScriptAsync("completeSyntheticEntry()");
+            await Ready(freshSettings);
+            await Until(() => freshSettings.ShowingLocalSettings && !freshSettings.OfflineSettings);
+            await UntilScript(freshSettingsView, "window.lastRequestedSettings === '' && window.settingsOpen === true", "true");
+            Require(local.Changes == 10, "Empty-window Settings changed the service.");
+            freshSettings.Close();
             local.State = "stopped"; await owner.CheckLocalStatus();
             owner.OpenSettings();
             var settingsWindow = Windows().Single(); var settings = settingsWindow.LocalSettings;
@@ -483,6 +500,7 @@ internal static class WorkspaceChecks
                 startupRecoveryWindowReuse = failure == null, captionCaptureTransactions = failure == null,
                 staleRegistrationTerminal = failure == null, observeOnlyStartupRetry = failure == null,
                 stalledStartupOfflineSettings = failure == null, sameComputerPendingEntryPreserved = failure == null,
+                emptyWindowHostSettings = failure == null,
                 integratedHeader = failure == null, realZoom = failure == null,
                 scope = "Real WebView2 and HTTP loopback pages; fake local owner, update helper and synthetic login/redemption for navigation/uncertainty. No actual HTTPS, CLI grant, installation, account, managed service, native update COMMIT or two-process restart acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));

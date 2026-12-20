@@ -470,7 +470,7 @@ internal sealed class WorkspaceWindow : Window
         if (closed) return;
         var selected = Registration;
         if (StartupCurrent || selected == null || !owner.CanOpenHostSettings(selected)
-            || current is not { DocumentReady: true, Available: true })
+            || (current is { } view && !(view.DocumentReady && view.Available)))
         {
             ShowOfflineSettings(section ?? WorkspaceSettingsSection.General);
             _ = owner.CheckLocalStatus(); return;
