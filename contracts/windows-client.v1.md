@@ -64,8 +64,9 @@ Source implementation, physical acceptance and published delivery are distinct.
   and unsigned development builds are labeled honestly.
   The tray shows the installed owner's local service status. Start, Stop and
   Restart use that same owner; an uncertain issued action is retained and never
-  automatically replayed. Current verified state permits new explicit actions;
-  historical uncertainty does not disable a healthy computer. Native version display is the running desktop version,
+  automatically replayed. Current verified state permits new explicit actions,
+  including explicitly opening or retrying a local workspace when the service is
+  canonically stopped; historical uncertainty does not disable a healthy computer. Native version display is the running desktop version,
   not a claim that a desktop update check passed. Repair names this PC and uses
   ordinary Windows Setup while preserving the host's separate update settings.
   An app-only restart leaves that service and its work running. Every retained

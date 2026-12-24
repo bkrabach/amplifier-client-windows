@@ -135,15 +135,15 @@ internal sealed class WorkspaceWindows(ClientController owner, string directory)
         window.BringForward();
         return window;
     }
-    public bool Resume()
+    public WorkspaceWindow? Resume()
     {
-        if (Restarting) return true;
+        if (Restarting) return null;
         var window = windows.LastOrDefault();
-        if (window == null) return false;
+        if (window == null) return null;
         // Activation order already belongs to this list. Do not select a retained
         // computer view or ask the service owner again for an ordinary reopen.
         window.BringForward();
-        return true;
+        return window;
     }
     internal string SettingsDirectory => Path.Combine(directory, "offline-settings");
     public Task<CoreWebView2Environment> Environment(Registration registration)
@@ -247,6 +247,7 @@ internal sealed class WorkspaceWindow : Window
     private readonly WorkspaceSelection selection = new();
     private StartupPanel? startup;
     private Registration? startupRegistration;
+    internal Registration? StartupRegistration => startupRegistration;
     internal bool StartupCurrent => !closed && startup != null && !offlineSettings;
     internal bool StartupRequestPending => startup?.RequestPending == true;
     internal long SelectionGeneration => selection.Generation;
@@ -298,7 +299,7 @@ internal sealed class WorkspaceWindow : Window
     internal void StartupLoading() { if (startup != null) startup.RequestPending = true; }
     internal void StartupProgress(StartupStage stage) { if (!closed) startup?.Advance(stage); }
     internal void StartupPrepared() { if (startup != null) startup.RequestPending = false; }
-    internal void StartupFailed(string message) { StartupPrepared(); startup?.Fail(message); }
+    internal void StartupFailed(string message, string? retryLabel = null) { StartupPrepared(); startup?.Fail(message, retryLabel); }
     internal void StartupReady(WorkspaceView view)
     {
         if (!IsCurrent(view) || startup == null) return;
