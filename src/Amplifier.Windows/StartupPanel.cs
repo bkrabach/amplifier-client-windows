@@ -92,7 +92,7 @@ internal sealed class StartupPanel : Border, IDisposable
     }
     private void Tick(object? sender, EventArgs args) { if (State.CheckElapsed(elapsed.Elapsed)) Refresh(); }
     internal void Advance(StartupStage stage) { State.Advance(stage); Refresh(); }
-    internal void Fail(string message) { FailureMessage = message; Advance(StartupStage.Failed); }
+    internal void Fail(string message, string? retryLabel = null) { FailureMessage = message; retry.Content = retryLabel ?? "Retry"; Advance(StartupStage.Failed); }
     private void Refresh()
     {
         // Keep launch acknowledgment visible even when the first status read is

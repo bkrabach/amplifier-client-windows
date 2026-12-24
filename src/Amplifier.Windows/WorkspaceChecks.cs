@@ -261,15 +261,17 @@ internal static class WorkspaceChecks
             await owner.ActivateNative(setup);
             Require(owner.Preferences.LocalInstallation == uncertain && local.Changes == 3 && owner.Preferences.PreferredId == preferred,
                 "Repeated setup changed an uncertain operation or the preferred computer.");
-            Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Uncertain start replayed.");
+            await owner.CheckLocalStatus();
+            Require(owner.Preferences.LocalInstallation == uncertain && local.Changes == 3,
+                "Passive status check replayed or cleared an uncertain start.");
+            local.FailNextCommandStart = true;
+            Require(!await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation == uncertain,
+                "An unstarted Start command did not restore the prior unconfirmed action.");
             owner.Dispose(); owner = new ClientController(state, localService: local);
-            Require(!await owner.EnsureLocalRunning() && local.Changes == 3, "Reload replayed an uncertain local operation.");
-            local.State = "running";
-            Require(await owner.EnsureLocalRunning() && local.Changes == 3 && owner.Preferences.LocalInstallation!.PendingAction == "start",
-                "Current health did not allow opening, or rewrote the earlier unknown Start outcome.");
-            Require(await owner.RunLocalAction("restart", () => true) && local.Changes == 4
+            Require(await owner.EnsureLocalRunning() && local.Changes == 4
                 && owner.Preferences.LocalInstallation!.PendingAction == null
-                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "start", "New confirmed restart lost the previous unknown outcome.");
+                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "start",
+                "Explicit opening after an unconfirmed start did not start the stopped service or preserve LastUnconfirmedAction.");
             local.LoseReplyAfterEffect = true;
             Require(!await owner.RunLocalAction("restart", () => true) && local.Changes == 5
                 && owner.Preferences.LocalInstallation!.PendingAction == "restart", "An unknown restart was not retained.");
@@ -303,15 +305,17 @@ internal static class WorkspaceChecks
             local.PendingChange = null;
 
             local.LoseReplyAfterEffect = true;
-            Require(!await owner.RunLocalAction("stop", () => true) && local.State == "stopped" && local.Changes == 8,
+            Require(!await owner.RunLocalAction("stop", () => true) && local.State == "stopped" && local.Changes == 8
+                && owner.Preferences.LocalInstallation!.PendingAction == "stop",
                 "The failed-after-effect case did not preserve its unknown outcome.");
-            Require(!await owner.EnsureLocalRunning() && owner.CanChangeLocal("start") && local.Changes == 8
-                && owner.LocalServiceMessage!.Contains("Choose Start", StringComparison.Ordinal), "Automatic opening restarted after an unknown stopped outcome.");
+            await owner.CheckLocalStatus();
+            Require(owner.CanChangeLocal("start") && local.Changes == 8 && owner.Preferences.LocalInstallation!.PendingAction == "stop",
+                "Passive check mutated the stopped service or cleared PendingAction.");
             owner.Dispose(); owner = new ClientController(state, localService: local);
-            Require(!await owner.EnsureLocalRunning() && owner.CanChangeLocal("start") && local.Changes == 8,
-                "Reopening replayed an unknown stopped outcome.");
-            Require(await owner.RunLocalAction("start", () => true) && local.Changes == 9
-                && owner.Preferences.LocalInstallation!.LastUnconfirmedAction == "stop", "Explicit Start did not recover current stopped state.");
+            Require(await owner.EnsureLocalRunning() && local.Changes == 9
+                && owner.Preferences.LocalInstallation!.PendingAction == null
+                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "stop",
+                "Explicit opening did not start the stopped service after an unconfirmed stop.");
 
             local.AfterChange = () => owner.Dispose();
             Require(!await owner.RunLocalAction("restart", () => true) && local.Changes == 10,
@@ -320,17 +324,29 @@ internal static class WorkspaceChecks
             owner = new ClientController(state, localService: local);
             Require(await owner.EnsureLocalRunning() && local.Changes == 10 && owner.Preferences.LocalInstallation!.PendingAction == "restart",
                 "Client recreation replayed or rewrote the unsaved command outcome.");
+            local.State = "stopped";
+            Require(await owner.EnsureLocalRunning() && local.Changes == 11
+                && owner.Preferences.LocalInstallation!.PendingAction == null
+                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "restart",
+                "Explicit opening did not start a stopped service after an unconfirmed restart.");
 
+            var cleanBinding = owner.Preferences.LocalInstallation!;
+            owner.Preferences.LocalInstallation = cleanBinding with { PendingAction = "start" };
             foreach (var unavailable in new[] { "unknown", "starting", "stopping", "failed" })
             {
                 local.State = unavailable; await owner.CheckLocalStatus();
+                Require(!await owner.EnsureLocalRunning() && local.Changes == 11
+                    && owner.Preferences.LocalInstallation!.PendingAction == "start",
+                    "Non-stopped service state admitted EnsureLocalRunning.");
                 foreach (var action in new[] { "start", "stop", "restart" })
                     Require(!owner.CanChangeLocal(action) && !await owner.RunLocalAction(action, () => true), "Unknown current state admitted a service action.");
             }
+            owner.Preferences.LocalInstallation = cleanBinding;
             local.State = "running"; local.Origin = "https://replacement.example";
             await owner.CheckLocalStatus();
-            Require(!owner.CanChangeLocal("stop") && !await owner.RunLocalAction("stop", () => true) && local.Changes == 10,
+            Require(!owner.CanChangeLocal("stop") && !await owner.RunLocalAction("stop", () => true) && local.Changes == 11,
                 "A changed installation origin authorized a service action.");
+            var changesBeforeSettings = local.Changes;
             local.Origin = managed.Origin; await owner.CheckLocalStatus();
             localComputer = owner.Preferences.Services.Single(x => x.Id == managed.RegistrationId);
             owner.Prefer(localComputer);
@@ -349,7 +365,7 @@ internal static class WorkspaceChecks
             await Ready(freshSettings);
             await Until(() => freshSettings.ShowingLocalSettings && !freshSettings.OfflineSettings);
             await UntilScript(freshSettingsView, "window.lastRequestedSettings === '' && window.settingsOpen === true", "true");
-            Require(local.Changes == 10, "Empty-window Settings changed the service.");
+            Require(local.Changes == changesBeforeSettings, "Empty-window Settings changed the service.");
             freshSettings.Close();
             local.State = "stopped"; await owner.CheckLocalStatus();
             owner.OpenSettings();
@@ -394,17 +410,17 @@ internal static class WorkspaceChecks
                     await UntilScript(offline, "window.settingsPreferenceChecked", "true");
                 }
             }
-            Require(local.Changes == 10 && owner.DesktopVersion.Length > 0 && owner.CanChangeLocal("start"),
+            Require(local.Changes == changesBeforeSettings && owner.DesktopVersion.Length > 0 && owner.CanChangeLocal("start"),
                 "Opening stopped Settings changed the service or lost Start.");
             local.State = "unknown"; await owner.CheckLocalStatus();
             Require(!owner.CanChangeLocal("start") && !owner.CanChangeLocal("stop") && !owner.CanChangeLocal("restart"),
                 "Native Settings relaxed unknown service state.");
             await settingsWindow.ReconnectSettings();
-            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && local.Changes == 10,
+            Require(settingsWindow.Empty && settingsWindow.OfflineSettings && local.Changes == changesBeforeSettings,
                 "Reconnect started an unavailable service.");
             local.State = "stopped"; await owner.CheckLocalStatus();
             owner.RequestLocalAction("start");
-            await Until(() => local.Changes == 11 && owner.CanChangeLocal("stop"));
+            await Until(() => local.Changes == changesBeforeSettings + 1 && owner.CanChangeLocal("stop"));
             Require(settingsWindow.Empty && settingsWindow.OfflineSettings, "Start implicitly navigated or recreated Settings.");
             await settingsWindow.ReconnectSettings();
             WorkspaceBrowser? settingsView = null;
@@ -414,7 +430,7 @@ internal static class WorkspaceChecks
             await Ready(settingsWindow);
             await Until(() => settingsWindow.ShowingLocalSettings && !settingsWindow.OfflineSettings);
             Require(Windows().Length == 1 && settingsWindow.RegistrationId == localComputer.Id
-                && settings.Section == WorkspaceSettingsSection.Privacy && local.Changes == 11,
+                && settings.Section == WorkspaceSettingsSection.Privacy && local.Changes == changesBeforeSettings + 1,
                 "Reconnect did not retain the current window, captured computer or chosen Settings group.");
             var settingsEntries = local.Entries;
             await settingsView.CoreWebView2.ExecuteScriptAsync("window.settingsDocument = {}; window.savedSettingsDocument = settingsDocument;");
@@ -432,7 +448,7 @@ internal static class WorkspaceChecks
             await UntilScript(settingsView, "amplifierWindow.getState().localMaintenance", "false");
             local.State = "stopped"; await owner.CheckLocalStatus();
             await UntilScript(settingsView, "window.amplifierWindow === null", "true");
-            Require(settingsWindow.OfflineSettings && local.Changes == 11,
+            Require(settingsWindow.OfflineSettings && local.Changes == changesBeforeSettings + 1,
                 "Native-only Settings left the hidden page's presentation receiver active or started its service.");
             local.State = "running"; await owner.CheckLocalStatus();
             await settingsWindow.ReconnectSettings();
@@ -1727,18 +1743,74 @@ internal static class WorkspaceChecks
                 window.Close();
             }
             // Reuse the empty local Settings window; keep the exact service-owner
-            // recovery message, then retry in that same window.
+            // recovery message, then recover via Start Amplifier and failed-window reopen.
             local.State = "stopped";
-            owner.Preferences.LocalInstallation = binding with { PendingAction = "start" };
             owner.OpenLocalSettings();
             await owner.CheckLocalStatus();
             var empty = Windows().Single();
+            local.FailNextObservationMessage = "Synthetic service-owner recovery message.";
             await owner.ActivateAsync(new(localComputer.Id));
             Require(Windows().Single() == empty && empty.StartupState == StartupStage.Failed
-                && empty.StartupFailureMessage?.Contains("Choose Start in Settings or the tray") == true,
+                && empty.StartupFailureMessage == "Synthetic service-owner recovery message.",
                 "Empty Settings was not reused, or actionable service-owner recovery was flattened.");
-            Require(Descendant<StartupPanel>(empty) != null, "Startup failure lost its recovery panel.");
+            var failedPanel = Descendant<StartupPanel>(empty) ?? throw new InvalidDataException("Startup failure lost its recovery panel.");
+            var changesBeforeStoppedRetry = local.Changes;
+            await owner.RetryLocalConnection();
+            Require(Windows().Single() == empty && empty.StartupState == StartupStage.Failed
+                && local.Changes == changesBeforeStoppedRetry,
+                "Tray Retry / Reconnect mutated a stopped service.");
+            var startButton = Descendant<System.Windows.Controls.Button>(failedPanel, predicate: x => x.Content as string == "Start Amplifier")
+                ?? throw new InvalidDataException("Stopped startup recovery panel did not offer Start Amplifier.");
+            Require(startButton.IsEnabled, "Start Amplifier button is disabled.");
+            owner.Preferences.LocalInstallation = binding with { PendingAction = "stop" };
+            startButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await Until(() => local.Changes == changesBeforeStoppedRetry + 1 && owner.CanChangeLocal("stop")
+                && owner.Preferences.LocalInstallation!.PendingAction == null && empty.StartupState != StartupStage.Failed);
+            Require(Windows().Single() == empty && owner.Preferences.LocalInstallation!.PendingAction == null
+                && owner.Preferences.LocalInstallation.LastUnconfirmedAction == "stop",
+                "Clicking Start Amplifier did not start the stopped service in the same window or preserve LastUnconfirmedAction.");
             empty.Close();
+
+            // Reopening via default activation or targeted activation onto a failed local
+            // startup window retries in that same window and starts the stopped service.
+            foreach (var targeted in new[] { false, true })
+            {
+                local.State = "stopped";
+                local.FailNextObservationMessage = "Synthetic reopen recovery failure.";
+                await owner.ActivateAsync(new(localComputer.Id));
+                var reopenWindow = Windows().Single();
+                Require(reopenWindow.StartupState == StartupStage.Failed, "Reopen test did not enter failed startup state.");
+                var changesBeforeReopen = local.Changes;
+                owner.Preferences.LocalInstallation = binding with { PendingAction = targeted ? "restart" : "start" };
+                await owner.ActivateAsync(targeted ? new(localComputer.Id) : new());
+                Require(Windows().Single() == reopenWindow && local.Changes == changesBeforeReopen + 1
+                    && local.State == "running" && reopenWindow.StartupState != StartupStage.Failed
+                    && owner.Preferences.LocalInstallation!.PendingAction == null
+                    && owner.Preferences.LocalInstallation.LastUnconfirmedAction == (targeted ? "restart" : "start"),
+                    "Reopening onto a failed local startup window did not start the stopped service in that window.");
+                reopenWindow.Close();
+            }
+
+            // A stalled local startup window must NOT be retried on reactivation.
+            local.State = "stopped";
+            var stalledPending = new TaskCompletionSource<LocalServiceObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+            local.PendingObservation = stalledPending;
+            var stalledObs = local.Observations;
+            var stalledActivation = owner.ActivateAsync(new(localComputer.Id));
+            await Until(() => Windows().Length == 1 && Windows()[0].StartupState == StartupStage.ConnectingLocal);
+            var stalledWindow = Windows().Single();
+            var stalledPanel = Descendant<StartupPanel>(stalledWindow)!;
+            stalledPanel.State.CheckElapsed(WorkspaceStartup.StallAfter);
+            stalledPanel.Advance(StartupStage.ConnectingLocal);
+            Require(stalledWindow.StartupState == StartupStage.Stalled, "Stalled reopen test did not enter Stalled state.");
+            await owner.ActivateAsync(new());
+            Require(Windows().Single() == stalledWindow && local.Observations == stalledObs + 1,
+                "Reactivation retried a stalled local startup window.");
+            local.PendingObservation = null;
+            stalledPending.SetResult(new(binding.Home, binding.Origin, "running", true));
+            await stalledActivation;
+            stalledWindow.Close();
+
             owner.Preferences.LocalInstallation = binding;
             local.State = "running"; await owner.CheckLocalStatus();
 
@@ -1791,6 +1863,7 @@ internal static class WorkspaceChecks
         finally
         {
             local.PendingObservation = null; local.PendingEntry = null;
+            local.FailNextObservationMessage = null; local.FailNextCommandStart = false;
             owner.WorkspaceBrowserSetup = null; owner.RecoveryPrompt = null;
             owner.Preferences.LocalInstallation = binding; local.State = "running";
         }
@@ -1992,6 +2065,7 @@ internal static class WorkspaceChecks
         public string State = "stopped";
         public bool LoseNextReply;
         public bool LoseReplyAfterEffect;
+        public bool FailNextCommandStart;
         public bool FailEntry;
         public Action? AfterChange;
         public Uri? LastDestination;
@@ -2021,8 +2095,9 @@ internal static class WorkspaceChecks
         }
         public async Task Change(LocalInstallation installation, string action)
         {
-            Changes++;
             if (installation.PendingAction != action) throw new InvalidDataException("Service intent must be saved before an effect.");
+            if (FailNextCommandStart) { FailNextCommandStart = false; throw new ServiceCommandNotStarted(new IOException("Synthetic command did not start.")); }
+            Changes++;
             if (LoseNextReply) { LoseNextReply = false; throw new IOException("Synthetic uncertain result."); }
             if (PendingChange != null) await PendingChange.Task;
             State = action is "start" or "restart" ? "running" : "stopped";

@@ -189,11 +189,27 @@ internal sealed class ClientController : IDisposable
         if (activation.Settings || Preview || Preferences.Services.Count == 0 && activation.ComputerId == null) { OpenSettings(); return; }
         try
         {
-            if (activation.ComputerId == null && activation.ChatId == null && !activation.NewWindow
-                && workspaces.Resume()) return;
+            if (activation.ComputerId == null && activation.ChatId == null && !activation.NewWindow)
+            {
+                if (workspaces.Restarting) return;
+                if (workspaces.Resume() is { } resumed)
+                {
+                    if (resumed.StartupState == StartupStage.Failed && !resumed.StartupRequestPending
+                        && resumed.StartupRegistration is { } failedLocal
+                        && failedLocal.Id == Preferences.LocalInstallation?.RegistrationId)
+                        await RetryStartup(resumed, failedLocal);
+                    return;
+                }
+            }
             var selected = WorkspacePolicy.Resolve(Preferences.Services, Preferences.PreferredId, activation.ComputerId);
             if (!activation.NewWindow && activation.ChatId == null && workspaces.FindStartupWindow(selected) is { } pending)
-            { pending.BringForward(); return; }
+            {
+                pending.BringForward();
+                if (pending.StartupState == StartupStage.Failed && !pending.StartupRequestPending
+                    && selected.Id == Preferences.LocalInstallation?.RegistrationId)
+                    await RetryStartup(pending, selected);
+                return;
+            }
             if (activation.ChatId == null && !workspaces.HasWindow(selected.Id))
             {
                 var opening = workspaces.BeginStartup(selected, activation.NewWindow);
@@ -308,7 +324,8 @@ internal sealed class ClientController : IDisposable
                 startupWindow.StartupProgress(StartupStage.LoadingWorkspace);
                 startupWindow.PresentPrepared(selected, generation);
             }
-            else startupWindow.StartupFailed(LocalServiceMessage ?? LocalStatus);
+            else startupWindow.StartupFailed(LocalServiceMessage ?? LocalStatus,
+                LocalObservation?.Allows("start") == true ? "Start Amplifier" : null);
             return;
         }
         if (workspaces.FindOfflineWindow(selected) is { } offlineWindow)
@@ -716,8 +733,6 @@ internal sealed class ClientController : IDisposable
             var observed = await ObserveLocal(binding);
             if (observed.Ready) { LocalServiceMessage = null; return (true, null); }
             if (observed.State != "stopped") throw new InvalidOperationException("Amplifier on this PC is not ready yet. Its installation may need attention.");
-            if (binding.PendingAction != null)
-            { LocalServiceMessage = "Amplifier on this PC is stopped. Choose Start in Settings or the tray to start it."; return (false, LocalServiceMessage); }
             progress?.Invoke(StartupStage.StartingLocalService);
             await ChangeLocal("start", observed);
             progress?.Invoke(StartupStage.ConnectingLocal);

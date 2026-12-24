@@ -278,7 +278,8 @@ registration and passive startup in one process. Sign-in policy
 remains with the installed service owner; no second task or startup list is used.
 
 A pending start/stop/restart is saved before invocation and retained when completion is
-uncertain. Reopening checks the exact owner's state rather than replaying it.
+uncertain. Passive checks, background startup, app-only restart restoration, Settings entry
+and tray Retry / Reconnect observe the exact owner's state rather than replaying it.
 Confirmed command completion plus authenticated ready health settles Start/Restart;
 confirmed completion plus the canonical stopped state settles Stop. A refusal before
 process creation clears only that unissued intent. An issued command is awaited until
@@ -294,9 +295,14 @@ Current authenticated health or canonical stopped state governs new explicit
 actions, host editors and tray status. A saved unknown outcome does not prove that
 a command is still active and cannot fence a healthy service. A new explicit action
 retains the previous unknown as one bounded `LastUnconfirmedAction` fact in the same
-preferences; it does not call that earlier action successful. If the current service
-is stopped after an uncertain operation, ordinary opening offers Start rather than
-starting automatically. No second command, task or recovery journal is created.
+preferences; it does not call that earlier action successful. Explicitly opening or
+reopening Amplifier for the bound local computer, or choosing Retry / Start Amplifier
+on a failed startup panel, is a new explicit Start action when the installed owner
+confirms the service is canonically stopped; it starts the service through the same
+owner and retains any prior unconfirmed action in `LastUnconfirmedAction`. Reopening
+Amplifier while a failed local startup window is open brings that window forward and
+retries its local startup; stalled startups, remote failures and already-loaded
+workspaces are not retried on reactivation. No second command, task or recovery journal is created.
 Tray opening and native Settings request bounded read-only status rather than
 starting a polling worker. Concurrent passive checks, Offline Settings Reconnect,
 and opening the bound local computer coalesce onto an in-flight passive status
